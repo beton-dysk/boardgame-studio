@@ -1,15 +1,15 @@
-# Project: {{APP_NAME}}
+# Project: boardgame-studio
 
-{{DESCRIPTION}}
+AI-assisted board game studio: card generator, rules engine and bots
 
-Part of the beton-dysk homelab. `main` deploys to `https://{{APP_NAME}}.${DOMAIN}` (and the tailnet) via `.github/workflows/deploy.yml` → QNAP webhook. The rules of the stacks repository's `CLAUDE.md` apply here too: No-Ports, Traefik/TSDProxy label standard, `${VAR}` syntax, English only, Conventional Commits.
+Part of the beton-dysk homelab. `main` deploys to `https://boardgame-studio.${DOMAIN}` (and the tailnet) via `.github/workflows/deploy.yml` → QNAP webhook. The rules of the stacks repository's `CLAUDE.md` apply here too: No-Ports, Traefik/TSDProxy label standard, `${VAR}` syntax, English only, Conventional Commits.
 
 ## Layout
-- `docker-compose.yml`: the service(s). Container, router, middleware and TSDProxy names use `${APP_NAME}`, so preview copies (`{{APP_NAME}}-prN`) never collide with production.
+- `docker-compose.yml`: the service(s). Container, router, middleware and TSDProxy names use `${APP_NAME}`, so preview copies (`boardgame-studio-prN`) never collide with production.
 - `lab.toml`: lab tooling config (protected paths, smoke paths, preview, tests, code graph).
 - `.github/workflows/`:
   - `validate`: PR check (static checks + `[test] cmd`),
-  - `preview`: label `preview` → `{{APP_NAME}}-prN.osabosa.pl`,
+  - `preview`: label `preview` → `boardgame-studio-prN.osabosa.pl`,
   - `deploy`: `main` → production.
 
 ## Rules

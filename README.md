@@ -1,6 +1,6 @@
-# {{APP_NAME}}
+# boardgame-studio
 
-{{DESCRIPTION}}
+AI-assisted board game studio: card generator, rules engine and bots
 
 Created from **beton-dysk/nas-app-template**: a static Nginx site wired into the homelab conventions.
 - Traefik + TSDProxy labels, with names scoped by `${APP_NAME}`.
