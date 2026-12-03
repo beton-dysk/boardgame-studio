@@ -288,16 +288,16 @@ impl Room {
                 "only the host can start the game",
             ));
         }
-        for s in &mut self.seats {
-            if s.kind == SeatKind::Human && s.token.is_none() {
-                s.kind = SeatKind::Bot;
-            }
-        }
         let config = Config {
             sides: self.sides.into(),
         };
         let game = CivDraft::new_game(&config, self.seats.len(), self.seed)
             .map_err(|e| RoomError::new(ErrorCode::BadRequest, e.to_string()))?;
+        for s in &mut self.seats {
+            if s.kind == SeatKind::Human && s.token.is_none() {
+                s.kind = SeatKind::Bot;
+            }
+        }
         self.bots = self
             .seats
             .iter()
