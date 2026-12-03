@@ -6,10 +6,12 @@
 //! The rules are numbers only: see [`data`] for the id conventions. The theme
 //! (names, icons, art) is joined later by each card's and wonder's `key`.
 
+pub mod bot;
 pub mod data;
 pub mod game;
 pub mod score;
 pub mod trade;
 
+pub use bot::HeuristicAgent;
 pub use game::{Action, CivDraft, CivError, Config, Payment, Phase, PlayerState, SidePolicy, View};
 pub use score::ScoreBreakdown;

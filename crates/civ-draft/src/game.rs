@@ -254,7 +254,7 @@ impl CivDraft {
     }
 
     /// Coins a just-built card or stage gives now.
-    fn immediate_coins(&self, p: PlayerId, effects: &[Effect]) -> i32 {
+    pub(crate) fn immediate_coins(&self, p: PlayerId, effects: &[Effect]) -> i32 {
         effects
             .iter()
             .map(|e| match e {

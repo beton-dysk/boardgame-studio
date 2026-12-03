@@ -1,0 +1,211 @@
+//! Game server: in-memory rooms, JSON over one WebSocket (`/api/ws`), small
+//! REST endpoints under `/api`, heuristic bots, and the static web client.
+//!
+//! The server is authoritative: clients send moves, the server checks them
+//! against the rules, resolves simultaneous steps once every acting seat has
+//! chosen, and sends each seat only its own view. See `docs/protocol.md`.
+
+pub mod protocol;
+pub mod room;
+mod ws;
+
+use axum::extract::{Path, State, WebSocketUpgrade};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use protocol::{CreateRoom, ErrorCode, RoomInfo};
+use rand::Rng as _;
+use room::{Room, RoomError};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tower_http::services::{ServeDir, ServeFile};
+
+/// Room code alphabet: no 0/O, 1/I/L lookalikes.
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CODE_LEN: usize = 5;
+/// Largest accepted WebSocket message.
+const MAX_WS_MESSAGE: usize = 16 * 1024;
+
+/// Locks a mutex, ignoring poisoning (a panic elsewhere must not take every
+/// room down).
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// Rooms without any activity for this long are removed.
+    pub room_idle: Duration,
+    /// Most rooms kept at the same time.
+    pub max_rooms: usize,
+    /// Directory of the built web client; served when it has `index.html`.
+    pub static_dir: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            room_idle: Duration::from_secs(6 * 3600),
+            max_rooms: 500,
+            static_dir: None,
+        }
+    }
+}
+
+struct Inner {
+    settings: Settings,
+    rooms: Mutex<HashMap<String, Arc<Mutex<Room>>>>,
+    next_conn: AtomicU64,
+}
+
+/// Shared server state.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+impl AppState {
+    pub fn new(settings: Settings) -> Self {
+        AppState(Arc::new(Inner {
+            settings,
+            rooms: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1),
+        }))
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.0.settings
+    }
+
+    fn next_conn_id(&self) -> u64 {
+        self.0.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Creates a room in the lobby with a fresh code and a random seed.
+    pub fn create_room(&self, req: &CreateRoom) -> Result<RoomInfo, RoomError> {
+        room::validate(req)?;
+        let mut rooms = lock(&self.0.rooms);
+        if rooms.len() >= self.0.settings.max_rooms {
+            return Err(RoomError::new(
+                ErrorCode::TooManyRooms,
+                "too many open rooms, try again later",
+            ));
+        }
+        let mut rng = rand::rng();
+        let code = loop {
+            let code: String = (0..CODE_LEN)
+                .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
+                .collect();
+            if !rooms.contains_key(&code) {
+                break code;
+            }
+        };
+        let room = Room::new(code.clone(), req, rng.random());
+        let info = room.info();
+        rooms.insert(code, Arc::new(Mutex::new(room)));
+        Ok(info)
+    }
+
+    /// Room by code (case-insensitive).
+    pub fn room(&self, code: &str) -> Option<Arc<Mutex<Room>>> {
+        lock(&self.0.rooms)
+            .get(&code.trim().to_ascii_uppercase())
+            .cloned()
+    }
+
+    pub fn room_count(&self) -> usize {
+        lock(&self.0.rooms).len()
+    }
+
+    /// Removes rooms idle for longer than [`Settings::room_idle`]; returns
+    /// how many were removed.
+    pub fn reap(&self) -> usize {
+        let idle = self.0.settings.room_idle;
+        let mut rooms = lock(&self.0.rooms);
+        let before = rooms.len();
+        rooms.retain(|_, r| lock(r).last_active().elapsed() < idle);
+        before - rooms.len()
+    }
+
+    /// Removes idle rooms periodically, forever.
+    pub async fn reap_forever(self, every: Duration) {
+        let mut tick = tokio::time::interval(every);
+        loop {
+            tick.tick().await;
+            let removed = self.reap();
+            if removed > 0 {
+                eprintln!("removed {removed} idle room(s)");
+            }
+        }
+    }
+}
+
+fn status_of(code: ErrorCode) -> StatusCode {
+    match code {
+        ErrorCode::RoomNotFound | ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::TooManyRooms => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+
+impl IntoResponse for RoomError {
+    fn into_response(self) -> Response {
+        (status_of(self.code), Json(self.to_msg())).into_response()
+    }
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn create_room(
+    State(state): State<AppState>,
+    body: Result<Json<CreateRoom>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => return RoomError::new(ErrorCode::BadRequest, e.body_text()).into_response(),
+    };
+    match state.create_room(&req) {
+        Ok(info) => (StatusCode::CREATED, Json(info)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn room_info(State(state): State<AppState>, Path(code): Path<String>) -> Response {
+    match state.room(&code) {
+        Some(room) => Json(lock(&room).info()).into_response(),
+        None => RoomError::new(ErrorCode::RoomNotFound, "no such room").into_response(),
+    }
+}
+
+async fn ws_upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+    ws.max_message_size(MAX_WS_MESSAGE)
+        .on_upgrade(move |socket| ws::session(socket, state))
+}
+
+async fn api_not_found() -> Response {
+    RoomError::new(ErrorCode::NotFound, "unknown API path").into_response()
+}
+
+/// The HTTP application: `/api/*` plus the static web client, if built.
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/rooms", post(create_room))
+        .route("/rooms/{code}", get(room_info))
+        .route("/ws", get(ws_upgrade))
+        .fallback(api_not_found);
+    let mut app = Router::new().nest("/api", api);
+    if let Some(dir) = &state.settings().static_dir {
+        let index = dir.join("index.html");
+        if index.is_file() {
+            // Unknown paths fall back to index.html (client-side routes such
+            // as the room link /r/<code>).
+            app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+        }
+    }
+    app.with_state(state)
+}

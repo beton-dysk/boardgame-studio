@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/civ-draft"]
+members = ["crates/engine", "crates/civ-draft", "crates/server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,3 +15,6 @@ serde_json = "1"
 # The simulation tests play thousands of games: optimise test builds.
 [profile.test]
 opt-level = 2
+
+[profile.release]
+strip = true
