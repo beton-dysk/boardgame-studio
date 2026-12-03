@@ -8,6 +8,15 @@ Created from **beton-dysk/nas-app-template**: a static Nginx site wired into the
 - PR previews at `<app>-pr<N>.osabosa.pl`.
 - lab agent tooling.
 
+## Rules engine (Rust)
+
+| Crate | Purpose |
+|---|---|
+| `crates/engine` | Generic turn-based core: simultaneous actions, per-player views with hidden information, seeded RNG, determinization hook, one `Agent` interface for humans, bots and LLMs. |
+| `crates/civ-draft` | Rules of a 3-7 player card-drafting civilization game, data in `crates/civ-draft/data/` (numeric ids, English keys only). |
+
+Run the tests with `cargo test --workspace`.
+
 ## Create a new project from this template
 
 Use `/lab:new-project <name> "<description>"` in Claude Code, or `lab new-project` from the stacks repository. It creates the repository from this template and replaces the APP_NAME / DESCRIPTION placeholders. Then it deploys to `https://<name>.osabosa.pl`.

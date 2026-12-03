@@ -1,0 +1,86 @@
+[
+  {"id": 0, "key": "Colossus of Rhodes", "resource": 3, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 0]}, "effects": [{"type": "shields", "shields": 2}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 4, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 0, 3, 0, 0, 0, 0]}, "effects": [{"type": "shields", "shields": 1}, {"type": "points", "points": 3}, {"type": "coins", "coins": 3}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 4, 0, 0, 0]}, "effects": [{"type": "shields", "shields": 1}, {"type": "points", "points": 4}, {"type": "coins", "coins": 4}]}
+    ]}
+  ]},
+  {"id": 1, "key": "Lighthouse of Alexandria", "resource": 4, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 0, 0]}, "effects": [{"type": "produce", "resources": [0, 1, 2, 3], "amount": 1, "tradeable": false}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 2, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 2, 0, 0, 0, 0, 0]}, "effects": [{"type": "produce", "resources": [0, 1, 2, 3], "amount": 1, "tradeable": false}]},
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "produce", "resources": [4, 5, 6], "amount": 1, "tradeable": false}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 3, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]}
+  ]},
+  {"id": 2, "key": "Temple of Artemis", "resource": 6, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "coins", "coins": 9}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 0, 0, 2]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 2}, {"type": "coins", "coins": 4}]},
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}, {"type": "coins", "coins": 4}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 1, 1, 1]}, "effects": [{"type": "points", "points": 5}, {"type": "coins", "coins": 4}]}
+    ]}
+  ]},
+  {"id": 3, "key": "Hanging Gardens of Babylon", "resource": 1, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 2, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [3, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "science_choice"}]},
+      {"cost": {"coins": 0, "resources": [0, 4, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 1, 0, 0, 0, 1, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 1, 0, 0]}, "effects": [{"type": "play_seventh_card"}]},
+      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 1]}, "effects": [{"type": "science_choice"}]}
+    ]}
+  ]},
+  {"id": 4, "key": "Statue of Zeus", "resource": 0, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "free_build_once_per_age"}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "trade_discount", "resources": [0, 1, 2, 3], "sides": ["left", "right"]}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 1, 0]}, "effects": [{"type": "copy_neighbour_guild"}]}
+    ]}
+  ]},
+  {"id": 5, "key": "Mausoleum of Halicarnassus", "resource": 5, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 2, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 3, 0, 0, 0]}, "effects": [{"type": "build_from_discard"}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 0, 2, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 0, 0]}, "effects": [{"type": "points", "points": 2}, {"type": "build_from_discard"}]},
+      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 1}, {"type": "build_from_discard"}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 1, 1, 1]}, "effects": [{"type": "build_from_discard"}]}
+    ]}
+  ]},
+  {"id": 6, "key": "Pyramids of Giza", "resource": 2, "sides": [
+    {"side": "A", "stages": [
+      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [3, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 4, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+    ]},
+    {"side": "B", "stages": [
+      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 3, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"coins": 0, "resources": [0, 0, 4, 0, 0, 0, 1]}, "effects": [{"type": "points", "points": 7}]}
+    ]}
+  ]}
+]
