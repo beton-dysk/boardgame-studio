@@ -1,0 +1,27 @@
+[package]
+name = "server"
+description = "Game server: in-memory rooms, WebSocket play, heuristic bots, static web client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "boardgame-server"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+civ-draft = { path = "../civ-draft" }
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tower-http = { version = "0.6", features = ["fs"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rand = "0.9"
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
