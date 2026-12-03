@@ -1,0 +1,10 @@
+[package]
+name = "engine"
+description = "Generic turn-based game core: simultaneous actions, per-player views, seeded RNG"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true

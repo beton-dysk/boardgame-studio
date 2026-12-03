@@ -1,0 +1,12 @@
+[package]
+name = "civ-draft"
+description = "Rules of a 3-7 player card-drafting civilization game, built on the engine crate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
