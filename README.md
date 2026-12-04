@@ -18,6 +18,16 @@ Created from **beton-dysk/nas-app-template** and wired into the homelab conventi
 
 Run the tests with `cargo test --workspace`. Run the server locally with `cargo run -p server` (port 8080, see `docs/protocol.md` for the settings).
 
+## Web client
+
+`web/` is the mobile web client (TypeScript + Vite, Polish UI): create a room with bots, share `/r/<code>`, play on a phone, see the score table. Card, wonder board and token graphics come at runtime from the card-forge embed module (decks `9tg`, `9tg-wonders`, `9tg-tokens`, with a style switch); set `VITE_CARD_FORGE_URL` at build time to use another card-forge site. Without card-forge the client shows a plain text rendering.
+
+```sh
+npm --prefix web ci
+npm --prefix web test       # vitest
+npm --prefix web run dev    # proxies /api to cargo run -p server on :8080
+```
+
 ## Create a new project from this template
 
 Use `/lab:new-project <name> "<description>"` in Claude Code, or `lab new-project` from the stacks repository. It creates the repository from this template and replaces the APP_NAME / DESCRIPTION placeholders. Then it deploys to `https://<name>.osabosa.pl`.
@@ -26,7 +36,7 @@ Use `/lab:new-project <name> "<description>"` in Claude Code, or `lab new-projec
 
 | File | Purpose |
 |---|---|
-| `Dockerfile`, `index.html` | Multi-stage build of the game server; `index.html` is the placeholder page until the web client exists. `.dockerignore` is an allowlist of the build inputs. |
+| `Dockerfile` | Multi-stage build: the web client (Node), the game server (Rust), then a slim runtime image. `.dockerignore` is an allowlist of the build inputs. |
 | `docker-compose.yml` | Service definition with the standard labels; never add `ports:`. |
 | `lab.toml`, `CLAUDE.md` | Agent tooling configuration and project rules. |
 | `.github/workflows/deploy.yml` | `main` → QNAP webhook (`/hooks/deploy-project`). Needs the `WEBHOOK_SECRET` secret. |

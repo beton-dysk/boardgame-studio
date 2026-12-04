@@ -1,10 +1,13 @@
-# Allowlist: the build stage needs the Rust workspace, the runtime image the
-# placeholder page. Everything else (repository metadata, secrets, tooling,
-# build output) stays out of the build context.
+# Allowlist: the build stages need the Rust workspace and the web client
+# sources. Everything else (repository metadata, secrets, tooling, build
+# output, node_modules) stays out of the build context.
 *
 !Cargo.toml
 !Cargo.lock
 !crates/
-!index.html
+!web/
 crates/**/target/
 crates/*/tools/
+web/node_modules/
+web/dist/
+web/e2e/
