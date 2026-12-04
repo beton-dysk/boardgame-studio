@@ -4,8 +4,8 @@ AI-assisted board game studio: card generator, rules engine and bots
 
 Created from **beton-dysk/nas-app-template** and wired into the homelab conventions.
 - Traefik + TSDProxy labels, with names scoped by `${APP_NAME}`.
-- Deploys to the QNAP webhook on every merge to `main`.
-- PR previews at `<app>-pr<N>.osabosa.pl`.
+- Deploys on every merge to `main`: GitHub Actions builds the image, pushes it to `ghcr.io/beton-dysk/boardgame-studio`, then calls the QNAP webhook, which only pulls it.
+- PR previews at `<app>-pr<N>.osabosa.pl`, running the image tag `:pr-<N>`.
 - lab agent tooling.
 
 ## Rules engine (Rust)
@@ -37,8 +37,8 @@ Use `/lab:new-project <name> "<description>"` in Claude Code, or `lab new-projec
 | File | Purpose |
 |---|---|
 | `Dockerfile` | Multi-stage build: the web client (Node), the game server (Rust), then a slim runtime image. `.dockerignore` is an allowlist of the build inputs. |
-| `docker-compose.yml` | Service definition with the standard labels; never add `ports:`. |
+| `docker-compose.yml` | Service definition with the standard labels; runs `ghcr.io/beton-dysk/boardgame-studio:${IMAGE_TAG:-latest}` (`pull_policy: always`, no `build:`); never add `ports:`. |
 | `lab.toml`, `CLAUDE.md` | Agent tooling configuration and project rules. |
-| `.github/workflows/deploy.yml` | `main` → QNAP webhook (`/hooks/deploy-project`). Needs the `WEBHOOK_SECRET` secret. |
+| `.github/workflows/deploy.yml` | `main` → build and push the image to GHCR (`:latest`, `:sha-<short>`) → QNAP webhook (`/hooks/deploy-project`). Needs the `WEBHOOK_SECRET` secret; the GHCR package must be public. |
 | `.github/workflows/validate.yml` | PR check: homelab policies (`.github/lab/labcheck.py`) and `[test] cmd`. |
-| `.github/workflows/preview.yml` | Label a PR `preview` to deploy `<app>-pr<N>.osabosa.pl`; removed when the PR closes. |
+| `.github/workflows/preview.yml` | Label a PR `preview` to deploy `<app>-pr<N>.osabosa.pl` from the image `:pr-<N>` it builds; removed when the PR closes. |
