@@ -1,6 +1,8 @@
 services:
   app:
-    build: .
+    # Built and pushed by GitHub Actions (deploy.yml, preview.yml); the NAS only pulls.
+    image: ghcr.io/beton-dysk/boardgame-studio:${IMAGE_TAG:-latest}
+    pull_policy: always
     container_name: ${APP_NAME}
     restart: unless-stopped
     env_file:

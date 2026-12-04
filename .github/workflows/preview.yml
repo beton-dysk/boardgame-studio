@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
   pull-requests: write
 
 concurrency:
@@ -39,17 +40,55 @@ jobs:
             echo "hook=" >> "$GITHUB_OUTPUT"
           fi
 
+      # The preview runs the GHCR image :pr-<N>, built here; the NAS only pulls it.
+      - uses: actions/checkout@v4
+        if: steps.decide.outputs.hook == 'deploy-preview'
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.decide.outputs.hook == 'deploy-preview'
+
+      - uses: docker/login-action@v3
+        if: steps.decide.outputs.hook == 'deploy-preview'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags and labels
+        id: meta
+        if: steps.decide.outputs.hook == 'deploy-preview'
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/beton-dysk/boardgame-studio
+          tags: |
+            type=raw,value=pr-${{ github.event.pull_request.number }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - uses: docker/build-push-action@v6
+        if: steps.decide.outputs.hook == 'deploy-preview'
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       - name: Pack PREVIEW_* secrets (prefix stripped)
         id: pack
         if: steps.decide.outputs.hook == 'deploy-preview'
         env:
           ALL_SECRETS: ${{ toJson(secrets) }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           python3 - <<'PY'
           import base64, json, os
           data = json.loads(os.environ["ALL_SECRETS"])
           prefix = "PREVIEW_"
           lines = [f"{k[len(prefix):]}={v}" for k, v in data.items() if k.startswith(prefix) and v is not None]
+          # docker-compose.yml reads ${IMAGE_TAG} from this .env: run the image built above.
+          lines.append(f"IMAGE_TAG=pr-{os.environ['PR']}")
           b64 = base64.b64encode("\n".join(lines).encode()).decode()
           # Mask the encoded value too; GitHub only masks exact secret values.
           if b64:
