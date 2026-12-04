@@ -1,6 +1,18 @@
-# Multi-stage build: compile the Rust game server, then ship only the binary
-# and the static web client in a small runtime image. No BuildKit-only
-# features, so it also builds with the classic builder on the NAS.
+# Multi-stage build: compile the Rust game server and the web client, then
+# ship only the binary and the static files in a small runtime image. No
+# BuildKit-only features, so it also builds with the classic builder on the NAS.
+
+FROM node:22-bookworm-slim AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+# The client bundles the rules data (card and wonder keys) at build time.
+COPY crates/civ-draft/data /src/crates/civ-draft/data
+COPY web ./
+# card-forge site root for the graphics (default: the production site).
+ARG VITE_CARD_FORGE_URL=
+ENV VITE_CARD_FORGE_URL=${VITE_CARD_FORGE_URL}
+RUN npm run build
 
 FROM rust:1-slim-bookworm AS build
 WORKDIR /src
@@ -26,8 +38,7 @@ RUN find crates -name '*.rs' -exec touch {} + \
 FROM debian:bookworm-slim
 WORKDIR /app
 COPY --from=build /boardgame-server /app/boardgame-server
-# Placeholder page until the web client is built into web/dist.
-COPY index.html /app/web/dist/index.html
+COPY --from=web /src/web/dist /app/web/dist
 ENV PORT=8080 \
     STATIC_DIR=/app/web/dist \
     ROOM_IDLE_HOURS=6

@@ -21,4 +21,4 @@ mode = "auto"
 
 [test]
 # Test command run by CI and by workers, e.g. "uv run pytest -q" or "npm test". Empty = no tests.
-cmd = "cargo test --workspace"
+cmd = "cargo test --workspace && npm --prefix web ci --no-audit --no-fund && npm --prefix web test"
