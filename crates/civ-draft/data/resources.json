@@ -1,0 +1,13 @@
+{
+  "resources": {
+    "coin": {"kind": "currency"},
+    "wood": {"kind": "raw"},
+    "clay": {"kind": "raw"},
+    "stone": {"kind": "raw"},
+    "ore": {"kind": "raw"},
+    "glass": {"kind": "manufactured"},
+    "loom": {"kind": "manufactured"},
+    "papyrus": {"kind": "manufactured"}
+  },
+  "symbols": ["compass", "gear", "tablet"]
+}

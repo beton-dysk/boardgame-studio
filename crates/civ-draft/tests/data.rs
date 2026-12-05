@@ -1,8 +1,49 @@
 //! Rules data checks: ids, keys, chains and deck sizes.
 
-use civ_draft::data::{age_deck_base, card, cards, guilds, wonders, Category};
+use civ_draft::data::{
+    age_deck_base, card, cards, currency_key, guilds, res, resource, resource_id, sym, symbol_id,
+    symbol_key, wonders, Category, ResourceKind, NUM_RESOURCES,
+};
 use civ_draft::{CivDraft, Config};
 use engine::Game;
+
+#[test]
+fn registry_order_defines_the_ids() {
+    assert_eq!(currency_key(), "coin");
+    assert_eq!(resource_id("coin"), None, "coins are not a resource id");
+    let names = ["wood", "clay", "stone", "ore", "glass", "loom", "papyrus"];
+    let ids = [
+        res::WOOD,
+        res::CLAY,
+        res::STONE,
+        res::ORE,
+        res::GLASS,
+        res::LOOM,
+        res::PAPYRUS,
+    ];
+    for (name, id) in names.into_iter().zip(ids) {
+        assert_eq!(resource_id(name), Some(id), "{name}");
+        assert_eq!(resource(id).key, name);
+    }
+    for r in 0..NUM_RESOURCES as u8 {
+        let raw = r <= res::ORE;
+        assert_eq!(res::is_raw(r), raw);
+        let kind = if raw {
+            ResourceKind::Raw
+        } else {
+            ResourceKind::Manufactured
+        };
+        assert_eq!(resource(r).kind, kind);
+    }
+    for (name, id) in [
+        ("compass", sym::COMPASS),
+        ("gear", sym::GEAR),
+        ("tablet", sym::TABLET),
+    ] {
+        assert_eq!(symbol_id(name), Some(id));
+        assert_eq!(symbol_key(id), name);
+    }
+}
 
 #[test]
 fn deck_sizes_are_seven_per_player_in_every_age() {

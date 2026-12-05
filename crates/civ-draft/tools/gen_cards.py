@@ -12,9 +12,11 @@ The sheet carries no card effects: they come from EFFECTS below, authored from
 the first-edition rules. Rows that differ from the first edition are fixed by
 the explicit override lists below; every override is reported on stderr.
 
-Ids (see crates/civ-draft/README.md):
-    resources: 0 wood, 1 clay, 2 stone, 3 ore, 4 glass, 5 loom, 6 papyrus
-    science symbols: 0 compass, 1 gear, 2 tablet
+Resources and science symbols are written by name; the names come from
+crates/civ-draft/data/resources.json (see crates/civ-draft/README.md).
+Costs are sparse maps in registry order (`{}` = free), `produce` lists its
+alternative `options`, and `chain_from` is not written (the loader derives it
+from `chain_to`).
 """
 
 import argparse
@@ -23,26 +25,31 @@ import io
 import json
 import sys
 import urllib.request
+from pathlib import Path
 
 SHEET_URL = (
     "https://docs.google.com/spreadsheets/d/1h8DTdbpiPC_9-kyTxsXGCP27r1qPDQMsxB5CxM1YSUc"
     "/export?format=csv&gid=0"
 )
 
-# Sheet cost columns in resource-id order.
-COST_COLUMNS = [
-    "Koszt_Drewno",  # 0 wood
-    "Koszt_Glinianki",  # 1 clay
-    "Koszt_Kamien",  # 2 stone
-    "Koszt_Ruda",  # 3 ore
-    "Koszt_Szklo",  # 4 glass
-    "Koszt_Tkanina",  # 5 loom
-    "Koszt_Papirus",  # 6 papyrus
-]
-WOOD, CLAY, STONE, ORE, GLASS, LOOM, PAPYRUS = range(7)
+REGISTRY_PATH = Path(__file__).resolve().parent.parent / "data" / "resources.json"
+
+# Sheet cost columns by resource name (coins included).
+COST_COLUMNS = {
+    "coin": "Koszt_Monety",
+    "wood": "Koszt_Drewno",
+    "clay": "Koszt_Glinianki",
+    "stone": "Koszt_Kamien",
+    "ore": "Koszt_Ruda",
+    "glass": "Koszt_Szklo",
+    "loom": "Koszt_Tkanina",
+    "papyrus": "Koszt_Papirus",
+}
+WOOD, CLAY, STONE, ORE = "wood", "clay", "stone", "ore"
+GLASS, LOOM, PAPYRUS = "glass", "loom", "papyrus"
 RAW = [WOOD, CLAY, STONE, ORE]
 MANUFACTURED = [GLASS, LOOM, PAPYRUS]
-COMPASS, GEAR, TABLET = range(3)
+COMPASS, GEAR, TABLET = "compass", "gear", "tablet"
 
 CATEGORIES = {
     "Surowce": "raw",
@@ -72,7 +79,7 @@ MIN_PLAYERS_FIX = {
     ("II", "Training Ground", "5+"): ("6+", "first edition Training Ground is 4+, 6+, 7+"),
 }
 
-# Resource costs replaced, as (age, card name) -> {resource id: count}.
+# Resource costs replaced, as (age, card name) -> {resource name: count}.
 COST_FIX = {
     # First edition Arsenal costs 2 wood, 1 ore, 1 loom (the sheet has 2 ore).
     ("III", "Arsenal"): ({ORE: 1}, "first edition Arsenal costs 2 wood + 1 ore + 1 loom"),
@@ -83,7 +90,11 @@ COST_FIX = {
 
 
 def produce(*resources, amount=1, tradeable=True):
-    return {"type": "produce", "resources": list(resources), "amount": amount, "tradeable": tradeable}
+    """One unit bundle per alternative: produce(STONE, WOOD) = stone or wood."""
+    effect = {"type": "produce", "options": [{r: amount} for r in resources]}
+    if not tradeable:
+        effect["tradeable"] = False
+    return effect
 
 
 def points(n):
@@ -226,7 +237,35 @@ def as_int(value):
     return int(value) if value else 0
 
 
-def build(rows):
+def load_registry():
+    """Resource names in registry order and the science symbol names."""
+    with open(REGISTRY_PATH, encoding="utf-8") as f:
+        registry = json.load(f)
+    return list(registry["resources"]), registry["symbols"]
+
+
+def check_names(cards, resources, symbols):
+    """Exit if a card uses a resource or symbol missing from the registry."""
+    goods = [r for r in resources if r != "coin"]
+
+    def check(names, known, what, card):
+        for name in names:
+            if name not in known:
+                sys.exit(f"card {card['key']!r}: unknown {what} {name!r} (see {REGISTRY_PATH.name})")
+
+    for card in cards:
+        check(card["cost"], resources, "resource", card)
+        for e in card["effects"]:
+            if e["type"] == "produce":
+                for option in e["options"]:
+                    check(option, goods, "resource", card)
+            elif e["type"] == "trade_discount":
+                check(e["resources"], goods, "resource", card)
+            elif e["type"] == "science":
+                check([e["symbol"]], symbols, "science symbol", card)
+
+
+def build(rows, resources):
     report = []
     cards = []  # ordered list of dicts
     by_age_key = {}
@@ -245,12 +284,12 @@ def build(rows):
             mp = new_mp
         age = AGES[age_label]
         category = CATEGORIES[row["Kategoria"].strip()]
-        resources = [as_int(row[c]) for c in COST_COLUMNS]
+        amounts = {r: as_int(row[c]) for r, c in COST_COLUMNS.items()}
         if (age_label, name) in COST_FIX:
             fix, why = COST_FIX[(age_label, name)]
-            for res, count in fix.items():
-                resources[res] = count
-        cost = {"coins": as_int(row["Koszt_Monety"]), "resources": resources}
+            amounts.update(fix)
+        # Sparse, in registry order: a free card has {}.
+        cost = {r: amounts[r] for r in resources if amounts.get(r)}
         free_from = [v.strip() for v in (row["Darmowa_Z_1"], row["Darmowa_Z_2"]) if v and v.strip()]
         gives = [v.strip() for v in (row["Daje_Darmowa_1"], row["Daje_Darmowa_2"]) if v and v.strip()]
         key = (age, name)
@@ -298,6 +337,14 @@ def build(rows):
         for target in card["chain_to"]:
             if card["id"] not in cards[target]["chain_from"]:
                 sys.exit(f"chain {card['key']} -> {cards[target]['key']} is one-sided")
+    for card in cards:
+        for source in card["chain_from"]:
+            if card["id"] not in cards[source]["chain_to"]:
+                sys.exit(f"chain {cards[source]['key']} -> {card['key']} is one-sided")
+    # chain_from is checked against the sheet but not written: the loader
+    # derives it from chain_to.
+    for card in cards:
+        del card["chain_from"]
     return cards, report
 
 
@@ -327,7 +374,12 @@ def main():
     parser.add_argument("-o", "--output", default="crates/civ-draft/data/cards.json")
     args = parser.parse_args()
 
-    cards, report = build(read_rows(args.csv))
+    resources, symbols = load_registry()
+    missing = set(COST_COLUMNS) ^ set(resources)
+    if missing:
+        sys.exit(f"COST_COLUMNS and {REGISTRY_PATH.name} disagree on {sorted(missing)}")
+    cards, report = build(read_rows(args.csv), resources)
+    check_names(cards, resources, symbols)
     problems = check_counts(cards)
     for line in report:
         print(f"override: {line}", file=sys.stderr)
@@ -335,7 +387,7 @@ def main():
         print(f"count mismatch: {line}", file=sys.stderr)
     if problems:
         sys.exit(1)
-    with open(args.output, "w", encoding="utf-8") as f:
+    with open(args.output, "w", encoding="utf-8", newline="\n") as f:
         f.write("[\n")
         f.write(",\n".join("  " + json.dumps(c, ensure_ascii=False) for c in cards))
         f.write("\n]\n")
