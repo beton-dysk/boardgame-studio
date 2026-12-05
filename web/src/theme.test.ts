@@ -4,6 +4,7 @@ import {
   buildCardIndex,
   coinTokens,
   deckCardFor,
+  deckCardId,
   militaryTokens,
   romanAge,
   slug,
@@ -33,7 +34,7 @@ describe('slug', () => {
   });
 });
 
-describe('deckCardFor', () => {
+describe('deckCardFor fallback (effect/age/players)', () => {
   const deck: DeckCard[] = [
     { id: 'i-lumber-yard-3', effect: 'lumber-yard', age: 'I', players: '3+' },
     { id: 'i-lumber-yard-4', effect: 'lumber-yard', age: 'I', players: '4+' },
@@ -80,6 +81,47 @@ describe('deckCardFor', () => {
       expect(d.effect).toBe(slug(c.key));
       expect(d.age).toBe(romanAge(c.age));
       expect(d.players).toBe(`${Math.min(...c.min_players)}+`);
+    }
+  });
+});
+
+describe('deckCardFor with generated ids', () => {
+  it('builds the deterministic id of a copy', () => {
+    expect(deckCardId(def({ key: 'Timber Yard', age: 1 }), 3)).toBe('timber-yard-i-3');
+    expect(deckCardId(def({ key: "Craftsmen's Guild", age: 3 }), 5)).toBe('craftsmen-s-guild-iii-5');
+  });
+
+  it('looks the deck card up by id first, whatever its other fields say', () => {
+    const deck: DeckCard[] = [
+      { id: 'lumber-yard-i-3-old', effect: 'lumber-yard', age: 'I', players: '3+' },
+      { id: 'lumber-yard-i-3', effect: 'renamed', age: 'I', players: '3+' },
+    ];
+    expect(deckCardFor(def({}), deck)?.id).toBe('lumber-yard-i-3');
+  });
+
+  it('uses the lowest copy of the engine card', () => {
+    const deck: DeckCard[] = [
+      { id: 'sawmill-ii-4' },
+      { id: 'sawmill-ii-3' },
+    ];
+    expect(deckCardFor(def({ key: 'Sawmill', age: 2, min_players: [3, 4] }), deck)?.id).toBe('sawmill-ii-3');
+    expect(deckCardFor(def({ key: 'Sawmill', age: 2, min_players: [4] }), deck)?.id).toBe('sawmill-ii-4');
+  });
+
+  it('falls back to the effect match when no id matches', () => {
+    const deck: DeckCard[] = [{ id: 'legacy-card', effect: 'sawmill', age: 'II', players: '3+' }];
+    expect(deckCardFor(def({ key: 'Sawmill', age: 2, min_players: [3] }), deck)?.id).toBe('legacy-card');
+  });
+
+  it('maps every engine card of a generated deck by id', () => {
+    // Shaped like gen_deck.py output: one card per copy, deterministic ids.
+    const full: DeckCard[] = CARDS.flatMap((c) =>
+      c.min_players.map((n) => ({ id: deckCardId(c, n), effect: slug(c.key), age: romanAge(c.age), players: `${n}+` })),
+    );
+    const index = buildCardIndex(CARDS, full);
+    expect(index.size).toBe(CARDS.length);
+    for (const c of CARDS) {
+      expect(index.get(c.id)!.id).toBe(deckCardId(c, Math.min(...c.min_players)));
     }
   });
 });

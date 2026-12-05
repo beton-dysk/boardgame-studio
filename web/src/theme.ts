@@ -1,8 +1,11 @@
 // Join engine ids to card-forge deck cards. Pure functions, no DOM.
 //
-// - Building cards (deck '9tg'): the engine card key slug equals the deck
-//   card's `effect` field; when the deck holds several copies, the one whose
-//   `age` ('I'/'II'/'III') and `players` ('3+', '4+', …) match wins.
+// - Building cards (deck '9tg'): decks written by
+//   crates/civ-draft/tools/gen_deck.py hold one card per copy with the id
+//   `<key slug>-<roman age, lowercase>-<min players>` (deckCardId). Older decks
+//   are joined on the `effect` field (= key slug); when the deck holds several
+//   copies, the one whose `age` ('I'/'II'/'III') and `players` ('3+', '4+', …)
+//   match wins.
 // - Wonder boards (deck '9tg-wonders'): card id `<wonder key slug>-<a|b>`.
 // - Tokens (deck '9tg-tokens'): coin-1, coin-3, victory-1/3/5, defeat-1.
 
@@ -39,12 +42,26 @@ function minPlayers(players: string | undefined): number {
 }
 
 /**
- * The deck card for an engine card. Preference: same effect, age and a
+ * Deterministic deck card id of one copy of an engine card, e.g.
+ * `timber-yard-i-3` (same rule as tools/gen_deck.py).
+ */
+export function deckCardId(c: CardDef, players: number): string {
+  return `${slug(c.key)}-${romanAge(c.age).toLowerCase()}-${players}`;
+}
+
+/**
+ * The deck card for an engine card. First the deterministic id of its lowest
+ * copy (deckCardId), then, for older decks: same effect, age and a
  * `players` value listed in the engine card's `min_players` (the lowest such
  * copy, so the choice is stable), then same effect and age, then same effect.
  * `null` when the deck has no card with this effect.
  */
 export function deckCardFor(c: CardDef, deckCards: readonly DeckCard[]): DeckCard | null {
+  if (c.min_players.length) {
+    const id = deckCardId(c, Math.min(...c.min_players));
+    const byId = deckCards.find((d) => d.id === id);
+    if (byId) return byId;
+  }
   const effect = slug(c.key);
   const same = deckCards.filter((d) => d.effect === effect);
   if (same.length === 0) return null;
