@@ -1,0 +1,52 @@
+{
+  "deck": {"name": "Fixture deck", "template": "fixture-template", "lang": "en"},
+  "cards": {
+    "Lumber Yard": "Card A",
+    "Timber Yard": "Card B",
+    "Forum": "Card C",
+    "Temple": "Card D"
+  },
+  "resources": {
+    "coin": {"label": "Res-Coin", "icon": "icon-coin"},
+    "wood": {"label": "Res-1", "icon": "icon-1"},
+    "clay": {"label": "Res-2", "icon": "icon-2"},
+    "stone": {"label": "Res-3", "icon": "icon-3"},
+    "ore": {"label": "Res-4", "icon": "icon-4"},
+    "glass": {"label": "Res-5", "icon": "icon-5"},
+    "loom": {"label": "Res-6", "icon": "icon-6"},
+    "papyrus": {"label": "Res-7"}
+  },
+  "symbols": {
+    "compass": {"label": "Sym-1", "icon": "sym-1"},
+    "gear": {"label": "Sym-2", "icon": "sym-2"},
+    "tablet": {"label": "Sym-3", "icon": "sym-3"}
+  },
+  "categories": {
+    "raw": "Cat-1",
+    "manufactured": "Cat-2",
+    "civilian": "Cat-3",
+    "commercial": "Cat-4",
+    "military": "Cat-5",
+    "scientific": "Cat-6",
+    "guild": "Cat-7"
+  },
+  "labels": {
+    "left": "Side-L",
+    "right": "Side-R",
+    "self": "Scope-S",
+    "neighbours": "Scope-N",
+    "self_and_neighbours": "Scope-SN",
+    "wonder_stages": "Count-W"
+  },
+  "effects": {
+    "produce": "P {options}",
+    "produce_untradeable": "PU {options} ({options_text})",
+    "points": "VP {points}",
+    "coins": "C {coins}",
+    "shields": "S {shields}",
+    "science": "SC {symbol}",
+    "science_choice": "SX {symbols}",
+    "trade_discount": "TD {resources} {sides}",
+    "coins_per": "CP {coins} {counter} {scope}"
+  }
+}

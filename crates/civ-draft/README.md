@@ -106,6 +106,14 @@ Unknown fields are rejected, so leftovers of the old numeric format (`"resources
   python3 -I crates/civ-draft/tools/gen_cards.py sheet.csv  # or uses a local export
   ```
 
+- `tools/gen_deck.py` writes the card-forge deck of the building cards (deck `9tg`) from `data/cards.json`, `data/resources.json` and a theme dictionary. The dictionary (JSON, or YAML with PyYAML) holds every piece of theme text: card names, resource and symbol labels and icon names, category labels, side/scope labels and one rich-text template per effect type. It lives in the private card-forge library and is never committed here. `tools/fixtures/dictionary.json` is a neutral placeholder for the tests (`tests/gen_deck.rs` runs the script, so `cargo test` needs Python 3: `$PYTHON`, `python3` or `python`). The script header documents the dictionary layout and the template placeholders.
+
+  ```sh
+  python3 -I crates/civ-draft/tools/gen_deck.py path/to/dictionary.yaml -o path/to/deck.yaml
+  ```
+
+  The deck has one card per copy (one per `min_players` value) with the deterministic id `<key slug>-<roman age, lowercase>-<min players>`, e.g. `timber-yard-i-3`, and the fields `effect` (key slug, kept for older clients), `age` (`I`/`II`/`III`), `players` (`3+`), `category`, `name`, `cost` (card-forge row items, e.g. `[coin, "wood|2"]`) and, when present, `produce` and `effects` (rich text from the templates; produce alternatives joined with ` / `). Dictionary entries that are missing fall back to the English key and are listed on stderr. The web client (`web/src/theme.ts`) looks the deck card up by this id first and falls back to the `effect`/`age`/`players` match for older decks.
+
 - `data/wonders.json` is authored by hand.
 - `data/resources.json` is authored by hand.
 
