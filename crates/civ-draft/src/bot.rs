@@ -121,7 +121,8 @@ fn future(s: &CivDraft) -> f64 {
 }
 
 /// Value of the production of `p`: one unit of a missing resource is worth
-/// more than a third unit of a resource already produced.
+/// more than a third unit of a resource already produced. Fixed bundles
+/// (e.g. 2 wood and 1 stone) count in full.
 fn production_value(s: &CivDraft, p: PlayerId) -> f64 {
     const RAW: [f64; 5] = [0.0, 1.0, 1.7, 2.1, 2.3];
     const MANUFACTURED: [f64; 3] = [0.0, 1.3, 1.6];
@@ -130,10 +131,13 @@ fn production_value(s: &CivDraft, p: PlayerId) -> f64 {
     for r in 0..NUM_RESOURCES {
         units[r] = prod.fixed[r] as f64;
     }
-    for &mask in &prod.choices {
-        for (r, u) in units.iter_mut().enumerate() {
-            if mask & (1 << r) != 0 {
-                *u += 0.75;
+    // A choice counts each of its bundles at 3/4 of the bundle's units.
+    for options in &prod.choices {
+        for bundle in options.iter() {
+            for (u, &n) in units.iter_mut().zip(bundle) {
+                if n > 0 {
+                    *u += 0.75 * n as f64;
+                }
             }
         }
     }

@@ -92,8 +92,10 @@ export function costText(cost: Cost): string {
 }
 
 /**
- * Alternatives of a `produce` effect, e.g. "kamień/drewno" or "drewno ×2"
- * (`times` separates a shared amount). Bundles of several resources read "a+b".
+ * Alternatives of a `produce` effect, joined with "/". Single resources with
+ * one shared amount read "kamień/drewno" or "drewno ×2" (`times` separates
+ * the amount). Other bundles list every amount in registry order:
+ * "2 drewno + 1 kamień", "2 drewno/1 glina + 1 ruda".
  */
 export function optionsText(options: Bundle[], labels: Record<ResourceKey, string>, times = ' ×'): string {
   const label = (r: ResourceKey) => labels[r] ?? r;
@@ -103,11 +105,15 @@ export function optionsText(options: Bundle[], labels: Record<ResourceKey, strin
     const res = options.map((o) => label(Object.keys(o)[0])).join('/');
     return amount > 1 ? `${res}${times}${amount}` : res;
   }
+  const keys = (o: Bundle) => [
+    ...RESOURCE_KEYS.filter((r) => o[r]),
+    ...Object.keys(o).filter((r) => !RESOURCE_KEYS.includes(r)),
+  ];
   return options
     .map((o) =>
-      Object.entries(o)
-        .map(([r, n]) => (n > 1 ? `${label(r)}×${n}` : label(r)))
-        .join('+'),
+      keys(o)
+        .map((r) => `${o[r]} ${label(r)}`)
+        .join(' + '),
     )
     .join('/');
 }

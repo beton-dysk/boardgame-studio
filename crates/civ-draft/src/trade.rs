@@ -10,22 +10,34 @@ pub const TRADE_PRICE: u16 = 2;
 /// Price with a trade discount.
 pub const DISCOUNT_PRICE: u16 = 1;
 
-/// Production of one player: fixed units per resource plus "one of" choices
-/// (bitmasks of resource ids).
+/// Production of one player: fixed units per resource plus "one of" choices.
+/// Each choice lists alternative bundles (units per resource id); the owner,
+/// or a neighbour buying from it, uses one bundle per turn.
 #[derive(Clone, Debug, Default)]
-pub struct Production {
+pub struct Production<'a> {
     pub fixed: [u16; NUM_RESOURCES],
-    pub choices: Vec<u8>,
+    pub choices: Vec<&'a [Resources]>,
 }
 
-impl Production {
-    fn add(&mut self, resources: &[u8], amount: u8) {
-        if let [r] = resources {
-            self.fixed[*r as usize] += amount as u16;
+impl<'a> Production<'a> {
+    /// Adds the options of a `produce` effect: a single bundle is fixed
+    /// production, several bundles are one choice.
+    pub fn add_options(&mut self, options: &'a [Resources]) {
+        if let [bundle] = options {
+            for (f, &n) in self.fixed.iter_mut().zip(bundle) {
+                *f += n as u16;
+            }
         } else {
-            let mask = resources.iter().fold(0u8, |m, &r| m | (1 << r));
-            for _ in 0..amount {
-                self.choices.push(mask);
+            self.choices.push(options);
+        }
+    }
+
+    /// Adds `e` if it is a `produce` effect (and tradeable, with
+    /// `tradeable_only`); other effects are ignored.
+    pub fn add_effect(&mut self, e: &'a Effect, tradeable_only: bool) {
+        if let Effect::Produce { options, tradeable } = e {
+            if *tradeable || !tradeable_only {
+                self.add_options(options);
             }
         }
     }
@@ -33,26 +45,18 @@ impl Production {
 
 /// Production of `p`. With `tradeable_only`, only what neighbours may buy:
 /// the wonder's base resource and brown/grey cards.
-pub fn production(g: &CivDraft, p: PlayerId, tradeable_only: bool) -> Production {
+pub fn production(g: &CivDraft, p: PlayerId, tradeable_only: bool) -> Production<'static> {
     let ps = &g.players[p];
     let mut prod = Production::default();
-    prod.add(&[wonder(ps.wonder).resource], 1);
-    let card_effects = ps.built.iter().flat_map(|&c| card(c).effects.iter());
-    let effects: Vec<&Effect> = if tradeable_only {
-        card_effects.collect()
-    } else {
-        card_effects.chain(g.stage_effects(p)).collect()
-    };
-    for e in effects {
-        if let Effect::Produce {
-            resources,
-            amount,
-            tradeable,
-        } = e
-        {
-            if *tradeable || !tradeable_only {
-                prod.add(resources, *amount);
-            }
+    prod.fixed[wonder(ps.wonder).resource as usize] += 1;
+    for &c in &ps.built {
+        for e in &card(c).effects {
+            prod.add_effect(e, tradeable_only);
+        }
+    }
+    if !tradeable_only {
+        for e in g.stage_effects(p) {
+            prod.add_effect(e, false);
         }
     }
     prod
@@ -77,39 +81,69 @@ fn is_zero(need: &Resources) -> bool {
     need.iter().all(|&n| n == 0)
 }
 
-/// Collects every residual need after using some subset of choice producers.
-fn own_residuals(choices: &[u8], i: usize, need: &mut Resources, out: &mut BTreeSet<Resources>) {
+/// Whether `bundle` covers at least one unit of `need`.
+fn helps(bundle: &Resources, need: &Resources) -> bool {
+    bundle.iter().zip(need).any(|(&b, &n)| b > 0 && n > 0)
+}
+
+/// Whether any bundle of a choice covers at least one unit of `need`.
+fn choice_helps(options: &[Resources], need: &Resources) -> bool {
+    options.iter().any(|o| helps(o, need))
+}
+
+/// Collects every residual need after using some subset of choice producers
+/// (each with one of its bundles).
+fn own_residuals(
+    choices: &[&[Resources]],
+    i: usize,
+    need: &mut Resources,
+    out: &mut BTreeSet<Resources>,
+) {
     if i == choices.len() || is_zero(need) {
         out.insert(*need);
         return;
     }
-    let mask = choices[i];
     own_residuals(choices, i + 1, need, out);
-    for r in 0..NUM_RESOURCES {
-        if mask & (1 << r) != 0 && need[r] > 0 {
-            need[r] -= 1;
+    for option in choices[i] {
+        if helps(option, need) {
+            let saved = *need;
+            for (n, &b) in need.iter_mut().zip(option) {
+                *n = n.saturating_sub(b);
+            }
             own_residuals(choices, i + 1, need, out);
-            need[r] += 1;
+            *need = saved;
         }
     }
 }
 
-struct Market {
-    /// (side, mask) of each neighbour choice producer.
-    choices: Vec<(Side, u8)>,
+/// The neighbours' tradeable production and the prices paid to them.
+#[derive(Clone, Debug, Default)]
+pub struct Neighbours<'a> {
+    pub left: Production<'a>,
+    pub right: Production<'a>,
+    /// Price per unit of each resource bought from the left and the right
+    /// neighbour.
+    pub prices: [[u16; NUM_RESOURCES]; 2],
+}
+
+struct Market<'a> {
+    /// (side index, bundles) of each neighbour choice producer.
+    choices: Vec<(usize, &'a [Resources])>,
     fixed: [[u16; NUM_RESOURCES]; 2],
     price: [[u16; NUM_RESOURCES]; 2],
     budget: u16,
 }
 
-fn side_index(side: Side) -> usize {
-    match side {
-        Side::Left => 0,
-        Side::Right => 1,
-    }
+/// A partial purchase from one bundle of a neighbour choice producer.
+struct Part<'b> {
+    /// Index of the choice producer.
+    choice: usize,
+    /// Side index of the neighbour.
+    side: usize,
+    bundle: &'b Resources,
 }
 
-impl Market {
+impl Market<'_> {
     fn buy(&self, i: usize, need: &mut Resources, cost: [u16; 2], out: &mut BTreeSet<(u16, u16)>) {
         if cost[0] + cost[1] > self.budget {
             return;
@@ -118,17 +152,53 @@ impl Market {
             self.buy_fixed(0, need, cost, out);
             return;
         }
-        let (side, mask) = self.choices[i];
-        let s = side_index(side);
+        let (side, options) = self.choices[i];
         self.buy(i + 1, need, cost, out);
-        for r in 0..NUM_RESOURCES {
-            if mask & (1 << r) != 0 && need[r] > 0 {
-                need[r] -= 1;
-                let mut c = cost;
-                c[s] += self.price[s][r];
-                self.buy(i + 1, need, c, out);
-                need[r] += 1;
+        for bundle in options {
+            if helps(bundle, need) {
+                let part = Part {
+                    choice: i,
+                    side,
+                    bundle,
+                };
+                self.buy_part(&part, 0, false, need, cost, out);
             }
+        }
+    }
+
+    /// Buys any number of units of each needed resource of `part.bundle`,
+    /// from resource `r` on, then moves to the next choice producer if at
+    /// least one unit was bought. Partial buys matter: the rest may be
+    /// cheaper from the other neighbour.
+    fn buy_part(
+        &self,
+        part: &Part,
+        mut r: usize,
+        bought: bool,
+        need: &mut Resources,
+        cost: [u16; 2],
+        out: &mut BTreeSet<(u16, u16)>,
+    ) {
+        if cost[0] + cost[1] > self.budget {
+            return;
+        }
+        while r < NUM_RESOURCES && part.bundle[r].min(need[r]) == 0 {
+            r += 1;
+        }
+        if r == NUM_RESOURCES {
+            if bought {
+                self.buy(part.choice + 1, need, cost, out);
+            }
+            return;
+        }
+        let s = part.side;
+        self.buy_part(part, r + 1, bought, need, cost, out);
+        for k in 1..=part.bundle[r].min(need[r]) {
+            need[r] -= k;
+            let mut c = cost;
+            c[s] += k as u16 * self.price[s][r];
+            self.buy_part(part, r + 1, true, need, c, out);
+            need[r] += k;
         }
     }
 
@@ -166,12 +236,27 @@ impl Market {
 /// to both neighbours as another). Every option is affordable together with
 /// the cost's own coins. Empty if the cost cannot be paid.
 pub fn payment_options(g: &CivDraft, p: PlayerId, cost: &Cost) -> Vec<(u8, u8)> {
-    let coins = g.players[p].coins;
+    let own = production(g, p, false);
+    payment_options_with(g.players[p].coins, cost, &own, || Neighbours {
+        left: production(g, g.left(p), true),
+        right: production(g, g.right(p), true),
+        prices: [prices(g, p, Side::Left), prices(g, p, Side::Right)],
+    })
+}
+
+/// [`payment_options`] for explicit production: a player with `coins` and
+/// `own` production. `neighbours` is only called when the own production
+/// does not cover the cost.
+pub fn payment_options_with<'a>(
+    coins: i32,
+    cost: &Cost,
+    own: &Production<'a>,
+    neighbours: impl FnOnce() -> Neighbours<'a>,
+) -> Vec<(u8, u8)> {
     if coins < cost.coins as i32 {
         return Vec::new();
     }
     let budget = (coins - cost.coins as i32) as u16;
-    let own = production(g, p, false);
     let mut need = cost.resources;
     for r in 0..NUM_RESOURCES {
         need[r] = (need[r] as u16).saturating_sub(own.fixed[r]) as u8;
@@ -180,14 +265,11 @@ pub fn payment_options(g: &CivDraft, p: PlayerId, cost: &Cost) -> Vec<(u8, u8)> 
         return vec![(0, 0)];
     }
     // Only choice producers that can help matter.
-    let wanted = (0..NUM_RESOURCES)
-        .filter(|&r| need[r] > 0)
-        .fold(0u8, |m, r| m | (1 << r));
-    let own_choices: Vec<u8> = own
+    let own_choices: Vec<&[Resources]> = own
         .choices
         .iter()
         .copied()
-        .filter(|m| m & wanted != 0)
+        .filter(|o| choice_helps(o, &need))
         .collect();
     let mut residuals = BTreeSet::new();
     own_residuals(&own_choices, 0, &mut need, &mut residuals);
@@ -195,26 +277,20 @@ pub fn payment_options(g: &CivDraft, p: PlayerId, cost: &Cost) -> Vec<(u8, u8)> 
         return vec![(0, 0)];
     }
 
-    let (left, right) = (g.left(p), g.right(p));
-    let lp = production(g, left, true);
-    let rp = production(g, right, true);
-    let mut choices: Vec<(Side, u8)> = Vec::new();
-    choices.extend(
-        lp.choices
-            .iter()
-            .filter(|m| *m & wanted != 0)
-            .map(|&m| (Side::Left, m)),
-    );
-    choices.extend(
-        rp.choices
-            .iter()
-            .filter(|m| *m & wanted != 0)
-            .map(|&m| (Side::Right, m)),
-    );
+    let n = neighbours();
+    let mut choices: Vec<(usize, &[Resources])> = Vec::new();
+    for (side, prod) in [&n.left, &n.right].into_iter().enumerate() {
+        choices.extend(
+            prod.choices
+                .iter()
+                .filter(|o| choice_helps(o, &need))
+                .map(|&o| (side, o)),
+        );
+    }
     let market = Market {
         choices,
-        fixed: [lp.fixed, rp.fixed],
-        price: [prices(g, p, Side::Left), prices(g, p, Side::Right)],
+        fixed: [n.left.fixed, n.right.fixed],
+        price: n.prices,
         budget,
     };
     let mut found = BTreeSet::new();
