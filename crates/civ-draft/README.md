@@ -114,6 +114,17 @@ Unknown fields are rejected, so leftovers of the old numeric format (`"resources
 
   The deck has one card per copy (one per `min_players` value) with the deterministic id `<key slug>-<roman age, lowercase>-<min players>`, e.g. `timber-yard-i-3`, and the fields `effect` (key slug, kept for older clients), `age` (`I`/`II`/`III`), `players` (`3+`), `category`, `name`, `cost` (card-forge row items, e.g. `[coin, "wood|2"]`) and, when present, `produce` and `effects` (rich text from the templates; produce alternatives joined with ` / `). Dictionary entries that are missing fall back to the English key and are listed on stderr. The web client (`web/src/theme.ts`) looks the deck card up by this id first and falls back to the `effect`/`age`/`players` match for older decks.
 
+- `tools/cardforge_bundle.py` converts the building cards to and from a card-forge game bundle (format `card-forge-game/1`, see „Pakiet gry” in card-forge `docs/studio.md`), the data contract between the studio and game engines. It uses the same private dictionary as `gen_deck.py`; the script header documents the sections it adds (bundle header, category colours, labels of fields, dictionaries and effect parameters, effect text templates). `tests/cardforge_bundle.rs` runs both commands on the fixture dictionary.
+
+  ```sh
+  python3 -I crates/civ-draft/tools/cardforge_bundle.py to-bundle path/to/dictionary.yaml -o path/to/bundle.json
+  python3 -I crates/civ-draft/tools/cardforge_bundle.py from-bundle path/to/bundle.json -o crates/civ-draft/data/cards.json
+  ```
+
+  `to-bundle` writes the dictionaries (`resource` with label, icon and `kind`; `symbol`; `category` with colour; `age`; `players`; `side`; `scope`; `counter`), every effect type with typed parameters and its Polish text, and one element `buildings` (kind `cards`, set `base`) with the fields `name`, `key`, `age`, `players`, `category`, `cost` (amounts of resources, coins included), `chain_to` (card ids; an `icons` field, since card-forge has no multi-choice field kind) and `effects`. There is one card per copy with the `gen_deck.py` id (`timber-yard-i-3`); `chain_to` lists every copy of each target. Rules effects map one to one, except that `produce` with `"tradeable": false` gets the flag `untradeable`, and a counter is a list of `counter` values: the categories of a `cards` counter (`[raw, manufactured]`) or `[wonder_stages]` / `[defeat_tokens]`.
+
+  `from-bundle` checks the bundle against the card-forge format and writes `cards.json` in the committed format: cards grouped by (`key`, `age`) in bundle order give the numeric ids, their copies give `min_players`, and `chain_to` maps back to numeric ids. Copies of a card must agree on everything but `players`. `to-bundle` followed by `from-bundle` reproduces `data/cards.json` byte for byte. Wonders are not part of the bundle yet.
+
 - `data/wonders.json` is authored by hand.
 - `data/resources.json` is authored by hand.
 

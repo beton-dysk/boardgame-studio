@@ -1,5 +1,6 @@
 {
   "deck": {"name": "Fixture deck", "template": "fixture-template", "lang": "en"},
+  "game": {"id": "fixture-game", "name": "Fixture game", "description": "Neutral placeholder for the tests"},
   "cards": {
     "Lumber Yard": "Card A",
     "Timber Yard": "Card B",
@@ -22,8 +23,8 @@
     "tablet": {"label": "Sym-3", "icon": "sym-3"}
   },
   "categories": {
-    "raw": "Cat-1",
-    "manufactured": "Cat-2",
+    "raw": {"label": "Cat-1", "color": "#8b5a2b", "icon": "cat-1"},
+    "manufactured": {"label": "Cat-2", "color": "#9e9e9e"},
     "civilian": "Cat-3",
     "commercial": "Cat-4",
     "military": "Cat-5",
@@ -36,8 +37,11 @@
     "self": "Scope-S",
     "neighbours": "Scope-N",
     "self_and_neighbours": "Scope-SN",
-    "wonder_stages": "Count-W"
+    "wonder_stages": "Count-W",
+    "untradeable": "Flag-U"
   },
+  "ages": {"1": "Age-1"},
+  "players": {"3": "Players-3"},
   "effects": {
     "produce": "P {options}",
     "produce_untradeable": "PU {options} ({options_text})",
@@ -48,5 +52,14 @@
     "science_choice": "SX {symbols}",
     "trade_discount": "TD {resources} {sides}",
     "coins_per": "CP {coins} {counter} {scope}"
+  },
+  "bundle": {
+    "element": "Element-B",
+    "fields": {"name": "Field-Name", "cost": "Field-Cost"},
+    "variables": {"resource": "Var-R"},
+    "effects": {
+      "produce": {"label": "Eff-P", "text": "BP {options} {untradeable}", "params": {"options": "Param-O"}},
+      "points_per": {"label": "Eff-PP"}
+    }
   }
 }
