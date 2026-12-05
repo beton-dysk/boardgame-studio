@@ -205,4 +205,21 @@ fn from_bundle_rejects_bundles_outside_the_format_or_the_rules() {
     });
     let err = from_bundle("bad-chain", &bad_chain).unwrap_err();
     assert!(err.contains("unknown card 'nowhere-ii-3'"), "{err}");
+
+    // The studio only warns about missing values; the rules need them.
+    let missing = edit(&|b| {
+        card_mut(b, "baths-i-3")
+            .as_object_mut()
+            .unwrap()
+            .remove("key");
+        card_mut(b, "altar-i-3")["effects"] = json!([{"type": "points"}]);
+        card_mut(b, "baths-i-7")["effects"] = json!([{"type": "free_build_once_per_age"}]);
+    });
+    let err = from_bundle("missing", &missing).unwrap_err();
+    assert!(err.contains("card baths-i-3: missing key"), "{err}");
+    assert!(
+        err.contains("card altar-i-3: effect 1 (points): missing points"),
+        "{err}"
+    );
+    assert!(!err.contains("baths-i-7"), "{err}");
 }

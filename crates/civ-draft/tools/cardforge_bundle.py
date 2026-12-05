@@ -350,10 +350,36 @@ def rules_effect(effect, symbols):
     return out
 
 
+OPTIONAL_PARAMS = {("produce", "untradeable"), ("science_choice", "symbols")}
+
+
+def rules_problems(element):
+    """What the rules need beyond the card-forge format (the studio only warns about missing values)."""
+    problems = []
+    for card in element["cards"]:
+        values = card.get("values", {})
+        at = f"card {card['id']}"
+        for fid, _, _, required, _ in FIELDS:
+            if required and values.get(fid) in (None, ""):
+                problems.append(f"{at}: missing {fid}")
+        for i, effect in enumerate(values.get("effects", [])):
+            t = effect.get("type")
+            if t not in EFFECTS:
+                problems.append(f"{at}: effect {i + 1}: {t!r} is not a civ-draft effect type")
+                continue
+            for pid, *_ in EFFECTS[t]:
+                if (t, pid) not in OPTIONAL_PARAMS and effect.get(pid) in (None, [], {}):
+                    problems.append(f"{at}: effect {i + 1} ({t}): missing {pid}")
+    return problems
+
+
 def from_bundle(bundle, registry):
     element = next((e for e in bundle["elements"] if e["id"] == ELEMENT), None)
     if element is None:
         sys.exit(f"cardforge_bundle: the bundle has no element {ELEMENT!r}")
+    problems = rules_problems(element)
+    if problems:
+        fail(problems, "the bundle's cards do not have what the rules need")
     order = list(registry["resources"])
     symbols = list(registry["symbols"])
     groups = {}  # (key, age) -> rules card, in bundle order
