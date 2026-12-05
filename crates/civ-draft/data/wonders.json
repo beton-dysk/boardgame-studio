@@ -1,86 +1,86 @@
 [
-  {"id": 0, "key": "Colossus of Rhodes", "resource": 3, "sides": [
+  {"id": 0, "key": "Colossus of Rhodes", "resource": "ore", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 0]}, "effects": [{"type": "shields", "shields": 2}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 4, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"wood": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"clay": 3}, "effects": [{"type": "shields", "shields": 2}]},
+      {"cost": {"ore": 4}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 0, 3, 0, 0, 0, 0]}, "effects": [{"type": "shields", "shields": 1}, {"type": "points", "points": 3}, {"type": "coins", "coins": 3}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 4, 0, 0, 0]}, "effects": [{"type": "shields", "shields": 1}, {"type": "points", "points": 4}, {"type": "coins", "coins": 4}]}
+      {"cost": {"stone": 3}, "effects": [{"type": "shields", "shields": 1}, {"type": "points", "points": 3}, {"type": "coins", "coins": 3}]},
+      {"cost": {"ore": 4}, "effects": [{"type": "shields", "shields": 1}, {"type": "points", "points": 4}, {"type": "coins", "coins": 4}]}
     ]}
   ]},
-  {"id": 1, "key": "Lighthouse of Alexandria", "resource": 4, "sides": [
+  {"id": 1, "key": "Lighthouse of Alexandria", "resource": "glass", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 0, 0]}, "effects": [{"type": "produce", "resources": [0, 1, 2, 3], "amount": 1, "tradeable": false}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 2, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"stone": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"ore": 2}, "effects": [{"type": "produce", "options": [{"wood": 1}, {"clay": 1}, {"stone": 1}, {"ore": 1}], "tradeable": false}]},
+      {"cost": {"glass": 2}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 2, 0, 0, 0, 0, 0]}, "effects": [{"type": "produce", "resources": [0, 1, 2, 3], "amount": 1, "tradeable": false}]},
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "produce", "resources": [4, 5, 6], "amount": 1, "tradeable": false}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 3, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"clay": 2}, "effects": [{"type": "produce", "options": [{"wood": 1}, {"clay": 1}, {"stone": 1}, {"ore": 1}], "tradeable": false}]},
+      {"cost": {"wood": 2}, "effects": [{"type": "produce", "options": [{"glass": 1}, {"loom": 1}, {"papyrus": 1}], "tradeable": false}]},
+      {"cost": {"stone": 3}, "effects": [{"type": "points", "points": 7}]}
     ]}
   ]},
-  {"id": 2, "key": "Temple of Artemis", "resource": 6, "sides": [
+  {"id": 2, "key": "Temple of Artemis", "resource": "papyrus", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "coins", "coins": 9}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 0, 0, 2]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"stone": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"wood": 2}, "effects": [{"type": "coins", "coins": 9}]},
+      {"cost": {"papyrus": 2}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 2}, {"type": "coins", "coins": 4}]},
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}, {"type": "coins", "coins": 4}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 1, 1, 1]}, "effects": [{"type": "points", "points": 5}, {"type": "coins", "coins": 4}]}
+      {"cost": {"stone": 2}, "effects": [{"type": "points", "points": 2}, {"type": "coins", "coins": 4}]},
+      {"cost": {"wood": 2}, "effects": [{"type": "points", "points": 3}, {"type": "coins", "coins": 4}]},
+      {"cost": {"glass": 1, "loom": 1, "papyrus": 1}, "effects": [{"type": "points", "points": 5}, {"type": "coins", "coins": 4}]}
     ]}
   ]},
-  {"id": 3, "key": "Hanging Gardens of Babylon", "resource": 1, "sides": [
+  {"id": 3, "key": "Hanging Gardens of Babylon", "resource": "clay", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 2, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [3, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "science_choice"}]},
-      {"cost": {"coins": 0, "resources": [0, 4, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"clay": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"wood": 3}, "effects": [{"type": "science_choice"}]},
+      {"cost": {"clay": 4}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 1, 0, 0, 0, 1, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 1, 0, 0]}, "effects": [{"type": "play_seventh_card"}]},
-      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 1]}, "effects": [{"type": "science_choice"}]}
+      {"cost": {"clay": 1, "loom": 1}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"wood": 2, "glass": 1}, "effects": [{"type": "play_seventh_card"}]},
+      {"cost": {"clay": 3, "papyrus": 1}, "effects": [{"type": "science_choice"}]}
     ]}
   ]},
-  {"id": 4, "key": "Statue of Zeus", "resource": 0, "sides": [
+  {"id": 4, "key": "Statue of Zeus", "resource": "wood", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "free_build_once_per_age"}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"wood": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"stone": 2}, "effects": [{"type": "free_build_once_per_age"}]},
+      {"cost": {"ore": 2}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "trade_discount", "resources": [0, 1, 2, 3], "sides": ["left", "right"]}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 1, 0]}, "effects": [{"type": "copy_neighbour_guild"}]}
+      {"cost": {"wood": 2}, "effects": [{"type": "trade_discount", "resources": ["wood", "clay", "stone", "ore"], "sides": ["left", "right"]}]},
+      {"cost": {"stone": 2}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"ore": 2, "loom": 1}, "effects": [{"type": "copy_neighbour_guild"}]}
     ]}
   ]},
-  {"id": 5, "key": "Mausoleum of Halicarnassus", "resource": 5, "sides": [
+  {"id": 5, "key": "Mausoleum of Halicarnassus", "resource": "loom", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 2, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 3, 0, 0, 0]}, "effects": [{"type": "build_from_discard"}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 0, 2, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"clay": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"ore": 3}, "effects": [{"type": "build_from_discard"}]},
+      {"cost": {"loom": 2}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 2, 0, 0, 0]}, "effects": [{"type": "points", "points": 2}, {"type": "build_from_discard"}]},
-      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 1}, {"type": "build_from_discard"}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 0, 0, 1, 1, 1]}, "effects": [{"type": "build_from_discard"}]}
+      {"cost": {"ore": 2}, "effects": [{"type": "points", "points": 2}, {"type": "build_from_discard"}]},
+      {"cost": {"clay": 3}, "effects": [{"type": "points", "points": 1}, {"type": "build_from_discard"}]},
+      {"cost": {"glass": 1, "loom": 1, "papyrus": 1}, "effects": [{"type": "build_from_discard"}]}
     ]}
   ]},
-  {"id": 6, "key": "Pyramids of Giza", "resource": 2, "sides": [
+  {"id": 6, "key": "Pyramids of Giza", "resource": "stone", "sides": [
     {"side": "A", "stages": [
-      {"cost": {"coins": 0, "resources": [0, 0, 2, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [3, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 4, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"stone": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"wood": 3}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"stone": 4}, "effects": [{"type": "points", "points": 7}]}
     ]},
     {"side": "B", "stages": [
-      {"cost": {"coins": 0, "resources": [2, 0, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 3}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 3, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
-      {"cost": {"coins": 0, "resources": [0, 3, 0, 0, 0, 0, 0]}, "effects": [{"type": "points", "points": 5}]},
-      {"cost": {"coins": 0, "resources": [0, 0, 4, 0, 0, 0, 1]}, "effects": [{"type": "points", "points": 7}]}
+      {"cost": {"wood": 2}, "effects": [{"type": "points", "points": 3}]},
+      {"cost": {"stone": 3}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"clay": 3}, "effects": [{"type": "points", "points": 5}]},
+      {"cost": {"stone": 4, "papyrus": 1}, "effects": [{"type": "points", "points": 7}]}
     ]}
   ]}
 ]

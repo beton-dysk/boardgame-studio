@@ -10,12 +10,27 @@ export type Category =
   | 'scientific'
   | 'guild';
 
-export interface Cost {
-  coins: number;
-  /** Count per resource id 0..6. */
-  resources: number[];
+/** A resource name of crates/civ-draft/data/resources.json, e.g. 'wood' or 'coin'. */
+export type ResourceKey = string;
+
+export interface ResourceRegistry {
+  /** In registry order; exactly one entry is the currency ('coin'). */
+  resources: Record<ResourceKey, { kind: 'currency' | 'raw' | 'manufactured' }>;
+  /** Science symbol names, e.g. 'compass'. */
+  symbols: string[];
 }
 
+/** Sparse map of resource name to amount, coins included: {coin: 1, wood: 2}; free is {}. */
+export type Cost = Partial<Record<ResourceKey, number>>;
+
+/** One alternative of a `produce` effect: resource name to amount. */
+export type Bundle = Record<ResourceKey, number>;
+
+/**
+ * A tagged effect. Names, not ids: `produce` has `options: Bundle[]` and an
+ * optional `tradeable` (only written when false), `science` a `symbol` name,
+ * `trade_discount` a list of resource names.
+ */
 export interface Effect {
   type: string;
   [field: string]: unknown;
@@ -28,7 +43,6 @@ export interface CardDef {
   min_players: number[];
   category: Category;
   cost: Cost;
-  chain_from: number[];
   chain_to: number[];
   effects: Effect[];
 }
@@ -41,7 +55,8 @@ export interface StageDef {
 export interface WonderDef {
   id: number;
   key: string;
-  resource: number;
+  /** Resource name the board produces. */
+  resource: ResourceKey;
   sides: { side: string; stages: StageDef[] }[];
 }
 

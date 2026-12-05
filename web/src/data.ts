@@ -2,11 +2,25 @@
 // Only ids and the English keys: names, icons and art come from card-forge.
 
 import cardsJson from '../../crates/civ-draft/data/cards.json';
+import resourcesJson from '../../crates/civ-draft/data/resources.json';
 import wondersJson from '../../crates/civ-draft/data/wonders.json';
-import type { CardDef, Category, Cost, Effect, PublicPlayer, WonderDef } from './types';
+import type {
+  Bundle,
+  CardDef,
+  Category,
+  Cost,
+  Effect,
+  PublicPlayer,
+  ResourceKey,
+  ResourceRegistry,
+  WonderDef,
+} from './types';
 
 export const CARDS = cardsJson as unknown as CardDef[];
 export const WONDERS = wondersJson as unknown as WonderDef[];
+export const REGISTRY = resourcesJson as unknown as ResourceRegistry;
+/** Resource names in registry order (the currency included). */
+export const RESOURCE_KEYS: ResourceKey[] = Object.keys(REGISTRY.resources);
 
 export function card(id: number): CardDef {
   const c = CARDS[id];
@@ -40,27 +54,69 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   guild: 'Gildie',
 };
 
-export const RESOURCE_LABEL = ['drewno', 'glina', 'kamień', 'ruda', 'szkło', 'tkanina', 'papirus'];
-export const RESOURCE_SHORT = ['Dr', 'Gl', 'Ka', 'Ru', 'Sz', 'Tk', 'Pa'];
-const SYMBOL_LABEL = ['cyrkiel', 'koło zębate', 'tablica'];
+export const RESOURCE_LABEL: Record<ResourceKey, string> = {
+  coin: 'monety',
+  wood: 'drewno',
+  clay: 'glina',
+  stone: 'kamień',
+  ore: 'ruda',
+  glass: 'szkło',
+  loom: 'tkanina',
+  papyrus: 'papirus',
+};
+export const RESOURCE_SHORT: Record<ResourceKey, string> = {
+  coin: '💰',
+  wood: 'Dr',
+  clay: 'Gl',
+  stone: 'Ka',
+  ore: 'Ru',
+  glass: 'Sz',
+  loom: 'Tk',
+  papyrus: 'Pa',
+};
+const SYMBOL_LABEL: Record<string, string> = {
+  compass: 'cyrkiel',
+  gear: 'koło zębate',
+  tablet: 'tablica',
+};
 
 export function costText(cost: Cost): string {
   const parts: string[] = [];
-  if (cost.coins) parts.push(`${cost.coins} 💰`);
-  cost.resources.forEach((n, r) => {
-    if (n) parts.push(n > 1 ? `${RESOURCE_LABEL[r]}×${n}` : RESOURCE_LABEL[r]);
-  });
+  for (const r of RESOURCE_KEYS) {
+    const n = cost[r];
+    if (!n) continue;
+    if (REGISTRY.resources[r].kind === 'currency') parts.push(`${n} 💰`);
+    else parts.push(n > 1 ? `${RESOURCE_LABEL[r] ?? r}×${n}` : (RESOURCE_LABEL[r] ?? r));
+  }
   return parts.length ? parts.join(', ') : 'za darmo';
+}
+
+/**
+ * Alternatives of a `produce` effect, e.g. "kamień/drewno" or "drewno ×2"
+ * (`times` separates a shared amount). Bundles of several resources read "a+b".
+ */
+export function optionsText(options: Bundle[], labels: Record<ResourceKey, string>, times = ' ×'): string {
+  const label = (r: ResourceKey) => labels[r] ?? r;
+  const amounts = new Set(options.flatMap((o) => Object.values(o)));
+  if (amounts.size === 1 && options.every((o) => Object.keys(o).length === 1)) {
+    const [amount] = amounts;
+    const res = options.map((o) => label(Object.keys(o)[0])).join('/');
+    return amount > 1 ? `${res}${times}${amount}` : res;
+  }
+  return options
+    .map((o) =>
+      Object.entries(o)
+        .map(([r, n]) => (n > 1 ? `${label(r)}×${n}` : label(r)))
+        .join('+'),
+    )
+    .join('/');
 }
 
 /** A short Polish description of an effect, for the text fallback. */
 export function effectText(e: Effect): string {
   switch (e.type) {
-    case 'produce': {
-      const res = (e.resources as number[]).map((r) => RESOURCE_LABEL[r]).join('/');
-      const amount = e.amount as number;
-      return amount > 1 ? `${res} ×${amount}` : res;
-    }
+    case 'produce':
+      return optionsText(e.options as Bundle[], RESOURCE_LABEL);
     case 'points':
       return `${e.points} PZ`;
     case 'coins':
@@ -68,7 +124,7 @@ export function effectText(e: Effect): string {
     case 'shields':
       return `${e.shields} ⚔`;
     case 'science':
-      return SYMBOL_LABEL[e.symbol as number] ?? 'nauka';
+      return SYMBOL_LABEL[e.symbol as string] ?? 'nauka';
     case 'science_choice':
       return 'dowolny symbol nauki';
     case 'trade_discount':
@@ -107,13 +163,10 @@ export function shields(p: PublicPlayer): number {
  */
 export function production(p: PublicPlayer): string[] {
   const w = wonder(p.wonder);
-  const out: string[] = [RESOURCE_SHORT[w.resource]];
+  const out: string[] = [RESOURCE_SHORT[w.resource] ?? w.resource];
   const add = (effects: Effect[]) => {
     for (const e of effects) {
-      if (e.type !== 'produce') continue;
-      const res = (e.resources as number[]).map((r) => RESOURCE_SHORT[r]).join('/');
-      const amount = e.amount as number;
-      out.push(amount > 1 ? `${res}×${amount}` : res);
+      if (e.type === 'produce') out.push(optionsText(e.options as Bundle[], RESOURCE_SHORT, '×'));
     }
   };
   for (const id of p.built) add(card(id).effects);
