@@ -291,11 +291,12 @@ impl TryFrom<BTreeMap<String, u8>> for Cost {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawEffect")]
 pub enum Effect {
-    /// Produces `amount` units of one of `resources` each turn. Only
-    /// tradeable production can be bought by neighbours.
+    /// Produces one of the `options` each turn. Each option is a bundle
+    /// (units of each resource id), e.g. 2 wood and 1 stone. A single option
+    /// is fixed production. Only tradeable production can be bought by
+    /// neighbours.
     Produce {
-        resources: Vec<u8>,
-        amount: u8,
+        options: Vec<Resources>,
         tradeable: bool,
     },
     Points {
@@ -388,44 +389,33 @@ enum RawEffect {
     CopyNeighbourGuild,
 }
 
-/// Maps `produce` options to resource ids and one shared amount. Only the
-/// shapes the rules support are accepted: every option a single resource,
-/// all with the same amount, and several options only with amount 1.
-fn produce_options(options: &[BTreeMap<String, u8>]) -> Result<(Vec<u8>, u8), String> {
-    let mut resources = Vec::new();
-    let mut amount = None;
-    for option in options {
-        let mut entries = option.iter();
-        let (Some((key, &n)), None) = (entries.next(), entries.next()) else {
-            return Err(format!(
-                "produce option {option:?} must name exactly one resource \
-                 (bundles of several resources are not supported yet)"
-            ));
-        };
-        if n == 0 {
-            return Err(format!("produce option {option:?} has amount 0"));
-        }
-        if amount.is_some_and(|a| a != n) {
-            return Err(format!(
-                "produce options {options:?} must all have the same amount"
-            ));
-        }
-        amount = Some(n);
-        let r = resource_index(key)?;
-        if resources.contains(&r) {
-            return Err(format!("produce options {options:?} repeat `{key}`"));
-        }
-        resources.push(r);
-    }
-    let Some(amount) = amount else {
+/// Maps `produce` options (bundles of resource name to amount) to bundles of
+/// resource ids. Every option needs at least one resource, amounts are
+/// positive and no option may repeat another.
+fn produce_options(options: &[BTreeMap<String, u8>]) -> Result<Vec<Resources>, String> {
+    if options.is_empty() {
         return Err("produce needs at least one option".into());
-    };
-    if resources.len() > 1 && amount > 1 {
-        return Err(format!(
-            "produce options {options:?}: a choice between several resources must have amount 1"
-        ));
     }
-    Ok((resources, amount))
+    let mut out: Vec<Resources> = Vec::new();
+    for option in options {
+        if option.is_empty() {
+            return Err(format!(
+                "produce options {options:?} contain an empty bundle"
+            ));
+        }
+        let mut bundle = Resources::default();
+        for (key, &n) in option {
+            if n == 0 {
+                return Err(format!("produce option {option:?} has amount 0"));
+            }
+            bundle[resource_index(key)? as usize] = n;
+        }
+        if out.contains(&bundle) {
+            return Err(format!("produce options {options:?} repeat {option:?}"));
+        }
+        out.push(bundle);
+    }
+    Ok(out)
 }
 
 impl TryFrom<RawEffect> for Effect {
@@ -433,14 +423,10 @@ impl TryFrom<RawEffect> for Effect {
 
     fn try_from(raw: RawEffect) -> Result<Self, String> {
         Ok(match raw {
-            RawEffect::Produce { options, tradeable } => {
-                let (resources, amount) = produce_options(&options)?;
-                Effect::Produce {
-                    resources,
-                    amount,
-                    tradeable,
-                }
-            }
+            RawEffect::Produce { options, tradeable } => Effect::Produce {
+                options: produce_options(&options)?,
+                tradeable,
+            },
             RawEffect::Points { points } => Effect::Points { points },
             RawEffect::Coins { coins } => Effect::Coins { coins },
             RawEffect::Shields { shields } => Effect::Shields { shields },
@@ -674,20 +660,18 @@ mod tests {
     }
 
     #[test]
-    fn produce_options_map_to_resource_ids() {
+    fn produce_options_map_to_bundles() {
         assert_eq!(
             effect(r#"{"type": "produce", "options": [{"stone": 1}, {"wood": 1}]}"#).unwrap(),
             Effect::Produce {
-                resources: vec![res::STONE, res::WOOD],
-                amount: 1,
+                options: vec![[0, 0, 1, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0]],
                 tradeable: true
             }
         );
         assert_eq!(
             effect(r#"{"type": "produce", "options": [{"wood": 2}]}"#).unwrap(),
             Effect::Produce {
-                resources: vec![res::WOOD],
-                amount: 2,
+                options: vec![[2, 0, 0, 0, 0, 0, 0]],
                 tradeable: true
             }
         );
@@ -695,30 +679,43 @@ mod tests {
             effect(r#"{"type": "produce", "options": [{"glass": 1}], "tradeable": false}"#)
                 .unwrap(),
             Effect::Produce {
-                resources: vec![res::GLASS],
-                amount: 1,
+                options: vec![[0, 0, 0, 0, 1, 0, 0]],
                 tradeable: false
             }
         );
+        // Bundles of several resources and alternatives of different sizes.
+        assert_eq!(
+            effect(r#"{"type": "produce", "options": [{"wood": 2, "stone": 1}]}"#).unwrap(),
+            Effect::Produce {
+                options: vec![[2, 0, 1, 0, 0, 0, 0]],
+                tradeable: true
+            }
+        );
+        assert_eq!(
+            effect(r#"{"type": "produce", "options": [{"wood": 2}, {"clay": 1, "ore": 1}]}"#)
+                .unwrap(),
+            Effect::Produce {
+                options: vec![[2, 0, 0, 0, 0, 0, 0], [0, 1, 0, 1, 0, 0, 0]],
+                tradeable: true
+            }
+        );
+        assert_eq!(res::WOOD, 0);
+        assert_eq!(res::STONE, 2);
+        assert_eq!(res::GLASS, 4);
     }
 
     #[test]
-    fn unsupported_produce_shapes_are_rejected() {
+    fn invalid_produce_shapes_are_rejected() {
         let err = |json| effect(json).unwrap_err();
-        assert!(
-            err(r#"{"type": "produce", "options": [{"wood": 1, "clay": 1}]}"#)
-                .contains("not supported yet")
-        );
-        assert!(
-            err(r#"{"type": "produce", "options": [{"wood": 1}, {"clay": 2}]}"#)
-                .contains("same amount")
-        );
-        assert!(
-            err(r#"{"type": "produce", "options": [{"wood": 2}, {"clay": 2}]}"#)
-                .contains("must have amount 1")
-        );
         assert!(err(r#"{"type": "produce", "options": []}"#).contains("at least one option"));
+        assert!(err(r#"{"type": "produce", "options": [{}]}"#).contains("empty bundle"));
+        assert!(err(r#"{"type": "produce", "options": [{"wood": 0}]}"#).contains("amount 0"));
+        assert!(err(
+            r#"{"type": "produce", "options": [{"wood": 1, "clay": 1}, {"clay": 1, "wood": 1}]}"#
+        )
+        .contains("repeat"));
         assert!(err(r#"{"type": "produce", "options": [{"coin": 1}]}"#).contains("currency"));
+        assert!(err(r#"{"type": "produce", "options": [{"wod": 1}]}"#).contains("unknown resource"));
         // The old format is gone.
         assert!(
             err(r#"{"type": "produce", "options": [{"wood": 1}], "amount": 1}"#).contains("amount")

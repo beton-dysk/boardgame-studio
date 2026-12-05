@@ -56,7 +56,16 @@ describe('text fallback', () => {
     expect(effectText(byKey('Timber Yard', 1).effects[0])).toBe('kamień/drewno');
     expect(effectText(byKey('Sawmill', 2).effects[0])).toBe('drewno ×2');
     expect(effectText(byKey('Forum', 2).effects[0])).toBe('szkło/tkanina/papirus');
-    expect(optionsText([{ wood: 1, clay: 1 }, { stone: 2 }], RESOURCE_SHORT)).toBe('Dr+Gl/Ka×2');
+    expect(optionsText([{ wood: 1, clay: 1 }, { stone: 2 }], RESOURCE_SHORT)).toBe('1 Dr + 1 Gl/2 Ka');
+  });
+
+  it('describes bundles of several resources', () => {
+    // Registry order, not the order of the bundle's keys.
+    expect(effectText({ type: 'produce', options: [{ stone: 1, wood: 2 }] })).toBe('2 drewno + 1 kamień');
+    expect(effectText({ type: 'produce', options: [{ wood: 2 }, { ore: 1, clay: 1 }] })).toBe(
+      '2 drewno/1 glina + 1 ruda',
+    );
+    expect(optionsText([{ wood: 2 }, { clay: 1 }], RESOURCE_LABEL)).toBe('2 drewno/1 glina');
   });
 
   it('describes science symbols by name', () => {

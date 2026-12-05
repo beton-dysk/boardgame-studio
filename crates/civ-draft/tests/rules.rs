@@ -3,9 +3,9 @@
 //! Seats: `left(p) = p + 1`, `right(p) = p - 1` (mod n). With three players,
 //! player 0's left neighbour is 1 and right neighbour is 2.
 
-use civ_draft::data::{card_by_key, wonder_by_key, CardId};
+use civ_draft::data::{card_by_key, res, wonder_by_key, CardDef, CardId, Cost, Side};
 use civ_draft::score::{science_points, score_with};
-use civ_draft::trade::payment_options;
+use civ_draft::trade::{payment_options, payment_options_with, prices, production, Neighbours};
 use civ_draft::{Action, CivDraft, Payment, Phase};
 use engine::{Game, PlayerId};
 
@@ -162,6 +162,214 @@ fn coin_costs_must_be_affordable() {
     assert_eq!(payment_options(&g, 0, timber_yard), vec![(0, 0)]);
     g.players[0].coins = 0;
     assert!(payment_options(&g, 0, timber_yard).is_empty());
+}
+
+// --- Bundle production (synthetic cards, not in cards.json) ----------------------
+
+/// A synthetic brown card with the given `produce` options (a JSON array of
+/// bundles), built in the test only.
+fn bundle_card(options: &str, tradeable: bool) -> CardDef {
+    let tradeable = if tradeable {
+        ""
+    } else {
+        r#", "tradeable": false"#
+    };
+    let json = format!(
+        r#"{{"id": 900, "key": "Synthetic", "age": 1, "min_players": [3], "category": "raw",
+            "cost": {{}}, "chain_to": [], "effects": [{{"type": "produce", "options": {options}{tradeable}}}]}}"#
+    );
+    serde_json::from_str(&json).expect("synthetic card")
+}
+
+fn cost(json: &str) -> Cost {
+    serde_json::from_str(json).expect("cost")
+}
+
+/// 2 wood AND 1 stone.
+const AND_BUNDLE: &str = r#"[{"wood": 2, "stone": 1}]"#;
+/// 2 wood OR (1 clay AND 1 ore).
+const OR_BUNDLES: &str = r#"[{"wood": 2}, {"clay": 1, "ore": 1}]"#;
+
+/// Three boards without wood, clay or stone: player 0 Halicarnassus (loom),
+/// left neighbour Alexandria (glass), right neighbour Rhodes (ore).
+fn bundle_game(coins: i32) -> CivDraft {
+    let mut g = game(
+        [(HALICARNASSUS, 0), (ALEXANDRIA, 0), (RHODES, 0)],
+        1,
+        [filler(1, 2), filler(1, 2), filler(1, 2)],
+    );
+    g.players[0].coins = coins;
+    g
+}
+
+/// Payment options of player 0 when every player also owns the synthetic
+/// cards `extra[seat]`.
+fn pay_with(g: &CivDraft, extra: [&[CardDef]; 3], cost: &Cost) -> Vec<(u8, u8)> {
+    let mut own = production(g, 0, false);
+    for e in extra[0].iter().flat_map(|c| &c.effects) {
+        own.add_effect(e, false);
+    }
+    payment_options_with(g.players[0].coins, cost, &own, || {
+        let mut n = Neighbours {
+            left: production(g, 1, true),
+            right: production(g, 2, true),
+            prices: [prices(g, 0, Side::Left), prices(g, 0, Side::Right)],
+        };
+        for e in extra[1].iter().flat_map(|c| &c.effects) {
+            n.left.add_effect(e, true);
+        }
+        for e in extra[2].iter().flat_map(|c| &c.effects) {
+            n.right.add_effect(e, true);
+        }
+        n
+    })
+}
+
+#[test]
+fn and_bundle_is_fixed_production() {
+    let g = bundle_game(10);
+    let and = [bundle_card(AND_BUNDLE, true)];
+    let mut own = production(&g, 0, false);
+    for e in &and[0].effects {
+        own.add_effect(e, false);
+    }
+    assert!(own.choices.is_empty());
+    assert_eq!(own.fixed[res::WOOD as usize], 2);
+    assert_eq!(own.fixed[res::STONE as usize], 1);
+    assert_eq!(own.fixed[res::LOOM as usize], 1, "the board's own resource");
+
+    // Own production covers both resources at once.
+    assert_eq!(
+        pay_with(&g, [&and, &[], &[]], &cost(r#"{"wood": 2, "stone": 1}"#)),
+        vec![(0, 0)]
+    );
+    // A third wood is missing and nobody sells wood.
+    assert!(pay_with(&g, [&and, &[], &[]], &cost(r#"{"wood": 3}"#)).is_empty());
+    // The right neighbour's Lumber Yard sells it.
+    let mut g2 = bundle_game(10);
+    g2.players[2].built = vec![cid("Lumber Yard", 1)];
+    assert_eq!(
+        pay_with(&g2, [&and, &[], &[]], &cost(r#"{"wood": 3, "stone": 1}"#)),
+        vec![(0, 2)]
+    );
+}
+
+#[test]
+fn and_bundle_of_a_neighbour_can_be_bought_in_part() {
+    let and = [bundle_card(AND_BUNDLE, true)];
+    let g = bundle_game(10);
+    // All of it, or only some of its units.
+    assert_eq!(
+        pay_with(&g, [&[], &and, &[]], &cost(r#"{"wood": 2, "stone": 1}"#)),
+        vec![(6, 0)]
+    );
+    assert_eq!(
+        pay_with(&g, [&[], &and, &[]], &cost(r#"{"wood": 1, "stone": 1}"#)),
+        vec![(4, 0)]
+    );
+    // Not more than the bundle.
+    assert!(pay_with(&g, [&[], &and, &[]], &cost(r#"{"stone": 2}"#)).is_empty());
+    // 5 coins are not enough for 3 units.
+    let poor = bundle_game(5);
+    assert!(pay_with(&poor, [&[], &and, &[]], &cost(r#"{"wood": 2, "stone": 1}"#)).is_empty());
+
+    // With one more wood on the right, the wood can be split between sides.
+    let mut g = bundle_game(10);
+    g.players[2].built = vec![cid("Lumber Yard", 1)];
+    assert_eq!(
+        pay_with(&g, [&[], &and, &[]], &cost(r#"{"wood": 2}"#)),
+        vec![(2, 2), (4, 0)]
+    );
+    // West Trading Post: raw materials from the left cost 1.
+    g.players[0].built = vec![cid("West Trading Post", 1)];
+    assert_eq!(
+        pay_with(&g, [&[], &and, &[]], &cost(r#"{"wood": 2, "stone": 1}"#)),
+        vec![(2, 2), (3, 0)]
+    );
+}
+
+#[test]
+fn or_bundles_give_one_bundle_per_turn() {
+    let or = [bundle_card(OR_BUNDLES, true)];
+    let mut own = production(&bundle_game(10), 0, false);
+    for e in &or[0].effects {
+        own.add_effect(e, false);
+    }
+    assert_eq!(own.choices.len(), 1);
+    assert_eq!(own.choices[0].len(), 2);
+    assert_eq!(own.fixed[res::WOOD as usize], 0);
+
+    let g = bundle_game(0);
+    // Either bundle alone is free.
+    assert_eq!(
+        pay_with(&g, [&or, &[], &[]], &cost(r#"{"wood": 2}"#)),
+        vec![(0, 0)]
+    );
+    assert_eq!(
+        pay_with(&g, [&or, &[], &[]], &cost(r#"{"clay": 1, "ore": 1}"#)),
+        vec![(0, 0)]
+    );
+    // Not both, and without coins nothing can be bought.
+    assert!(pay_with(&g, [&or, &[], &[]], &cost(r#"{"wood": 1, "clay": 1}"#)).is_empty());
+
+    // Own wood bundle; clay from the left copy, ore from the left copy or
+    // from the right board (ore).
+    let g = bundle_game(10);
+    assert_eq!(
+        pay_with(
+            &g,
+            [&or, &or, &[]],
+            &cost(r#"{"wood": 2, "clay": 1, "ore": 1}"#)
+        ),
+        vec![(2, 2), (4, 0)]
+    );
+}
+
+#[test]
+fn or_bundles_of_a_neighbour_can_be_bought_from_one_bundle() {
+    let or = [bundle_card(OR_BUNDLES, true)];
+    let g = bundle_game(10);
+    assert_eq!(
+        pay_with(&g, [&[], &or, &[]], &cost(r#"{"wood": 1}"#)),
+        vec![(2, 0)]
+    );
+    assert_eq!(
+        pay_with(&g, [&[], &or, &[]], &cost(r#"{"wood": 2}"#)),
+        vec![(4, 0)]
+    );
+    assert_eq!(
+        pay_with(&g, [&[], &or, &[]], &cost(r#"{"clay": 1}"#)),
+        vec![(2, 0)]
+    );
+    // Wood and clay are in different bundles: only one of them is sold.
+    assert!(pay_with(&g, [&[], &or, &[]], &cost(r#"{"wood": 1, "clay": 1}"#)).is_empty());
+    // Clay and ore come from the same bundle, or the ore from the right board.
+    assert_eq!(
+        pay_with(&g, [&[], &or, &[]], &cost(r#"{"clay": 1, "ore": 1}"#)),
+        vec![(2, 2), (4, 0)]
+    );
+    // A copy on each side sells one bundle each.
+    assert_eq!(
+        pay_with(&g, [&[], &or, &or], &cost(r#"{"wood": 2, "clay": 1}"#)),
+        vec![(2, 4), (4, 2)]
+    );
+}
+
+#[test]
+fn non_tradeable_bundles_serve_only_their_owner() {
+    let g = bundle_game(10);
+    let and = [bundle_card(AND_BUNDLE, false)];
+    let or = [bundle_card(OR_BUNDLES, false)];
+    let wood_stone = cost(r#"{"wood": 2, "stone": 1}"#);
+    assert_eq!(pay_with(&g, [&and, &[], &[]], &wood_stone), vec![(0, 0)]);
+    assert!(pay_with(&g, [&[], &and, &and], &wood_stone).is_empty());
+    let wood = cost(r#"{"wood": 1}"#);
+    assert_eq!(pay_with(&g, [&or, &[], &[]], &wood), vec![(0, 0)]);
+    assert!(pay_with(&g, [&[], &or, &or], &wood).is_empty());
+    // Tradeable production next to it is still sold.
+    let tradeable = [bundle_card(OR_BUNDLES, true)];
+    let both: Vec<CardDef> = or.iter().chain(&tradeable).cloned().collect();
+    assert_eq!(pay_with(&g, [&[], &both, &[]], &wood), vec![(2, 0)]);
 }
 
 // --- Chains and duplicates -------------------------------------------------------

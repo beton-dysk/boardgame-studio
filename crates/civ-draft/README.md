@@ -61,7 +61,14 @@ Tagged objects: `produce`, `points`, `coins`, `shields`, `science`, `science_cho
 {"type": "produce", "options": [{"glass": 1}, {"loom": 1}, {"papyrus": 1}], "tradeable": false}
 ```
 
-These are Lumber Yard, Sawmill, Timber Yard (stone or wood) and Forum. For now the engine supports only these shapes: every option is a single resource, all options have the same amount, and a choice between several resources has amount 1. The loader rejects other shapes (such as `[{"wood": 1, "clay": 1}]`) with a clear error.
+These are Lumber Yard, Sawmill, Timber Yard (stone or wood) and Forum. A bundle may hold several resources and options may differ in size:
+
+```json
+{"type": "produce", "options": [{"wood": 2, "stone": 1}]}
+{"type": "produce", "options": [{"wood": 2}, {"clay": 1, "ore": 1}]}
+```
+
+The first produces 2 wood AND 1 stone every turn; the second 2 wood OR 1 clay and 1 ore. A single option is fixed production. With several options the owner uses one bundle per turn, and so does a neighbour buying from it: any units of one bundle, never units of two bundles. Every option needs at least one resource with a positive amount, and options must not repeat; the loader rejects other shapes with a clear error.
 
 Science symbols and traded resources are names too:
 
