@@ -1,5 +1,5 @@
-// The games the client has a UI for, their tab labels, and the Polish texts
-// for the built-in wire-coop missions (the server sends English data texts).
+// The games the client has a UI for, their tab labels, and the helpers for the
+// wire-coop missions (titles and mission cards come from the server, in Polish).
 
 import type { GameId, GameInfo, MissionInfo } from './types';
 
@@ -36,28 +36,44 @@ export function roomGame(info: { game?: string; ruleset?: string } | null): Game
 
 // ---- Missions ----
 
-const MISSION_TEXT: Record<string, { name: string; description: string }> = {
-  'example-basic': { name: 'Podstawowa', description: 'Tylko kable z numerami.' },
-  'example-hazard': { name: 'Niebezpieczne kable', description: 'W rzędach kryją się dwa niebezpieczne kable: ujawnienie któregokolwiek od razu kończy grę przegraną.' },
-  'example-neutral': { name: 'Kable neutralne', description: 'Dwa kable neutralne nie mają numeru, ale też trzeba je przeciąć.' },
-  'example-short': { name: 'Krótki zestaw', description: 'Po dwa kable z każdego numeru i niższy limit porażek.' },
-  'example-silent': { name: 'Po cichu', description: 'Bez samodzielnego cięcia; wartość nazwana w nieudanym wskazaniu pozostaje tajna.' },
-  'example-ordered': { name: 'Po kolei', description: 'Numery trzeba przecinać w trzech grupach po kolei; każdy zaczyna z jednym odkrytym kablem.' },
-  'example-blind-tokens': { name: 'Ślepe znaczniki', description: 'Nieudane wskazanie nie zostawia znacznika, jeden kabel jest niebezpieczny, a każdy gracz może raz ujawnić jeden swój kabel.' },
-  'example-countdown': { name: 'Odliczanie', description: 'Krótki zestaw kabli do przecięcia w ciągu 24 akcji.' },
-};
+type MissionRef = Pick<MissionInfo, 'id' | 'number' | 'title'>;
 
-export function missionName(m: Pick<MissionInfo, 'id'>): string {
-  return MISSION_TEXT[m.id]?.name ?? m.id;
+/** `Misja 3: Kable bez numeru`. Falls back to the id for a mission without a title. */
+export function missionName(m: Partial<MissionRef> & Pick<MissionInfo, 'id'>): string {
+  if (m.number == null || !m.title) return m.id;
+  return `Misja ${m.number}: ${m.title}`;
 }
 
-/** Polish text for a built-in mission, else the server's (data) description. */
-export function missionDescription(m: MissionInfo): string {
-  return MISSION_TEXT[m.id]?.description ?? m.description;
+/** Missions in the order of their numbers. */
+export function sortMissions(list: MissionInfo[]): MissionInfo[] {
+  return [...list].sort((a, b) => a.number - b.number);
 }
 
 export function playersText(r: { min: number; max: number }): string {
   return r.min === r.max ? `${r.min}` : `${r.min}–${r.max}`;
+}
+
+/** One block of a mission card: an optional heading and its lines. */
+export interface CardBlock {
+  heading: string | null;
+  lines: string[];
+}
+
+const HEADING = /^[A-ZĄĆĘŁŃÓŚŹŻ][A-ZĄĆĘŁŃÓŚŹŻ \-–]*$/;
+
+/**
+ * Splits card text into blocks. Blocks are separated by an empty line; a first
+ * line in capitals (`CEL`, `ŻETONY`) is the heading of its block. The front of
+ * a card is one block of plain lines.
+ */
+export function cardBlocks(text: string): CardBlock[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((b) => b.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() !== ''))
+    .filter((lines) => lines.length > 0)
+    .map((lines) => {
+      return HEADING.test(lines[0]) ? { heading: lines[0], lines: lines.slice(1) } : { heading: null, lines };
+    });
 }
 
 // ---- GET /api/games ----

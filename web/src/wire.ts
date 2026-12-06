@@ -53,100 +53,98 @@ export function bySortPos(keys: WireKey[]): WireKey[] {
   return [...keys].sort((a, b) => parseWire(a).pos - parseWire(b).pos || a.localeCompare(b));
 }
 
-// ---- Seats and positions ----
+// ---- Places ----
 
-export const posKey = (seat: number, slot: number): string => `${seat}:${slot}`;
-const spotKey = (s: Spot): string => posKey(s.seat, s.slot);
+export const spotKey = (s: Spot): string => `${s.stand}:${s.slot}`;
+export const sameSpot = (a: Spot, b: Spot): boolean => a.stand === b.stand && a.slot === b.slot;
+const contains = (list: Spot[], s: Spot): boolean => list.some((x) => sameSpot(x, s));
+const subset = (a: Spot[], b: Spot[]): boolean => a.every((x) => contains(b, x));
 
 // ---- Render model ----
 
 export interface SlotModel {
-  seat: number;
+  stand: number;
   slot: number;
   state: WireSlot['state'];
   /** The wire when this seat may see it, else null (face down). */
   wire: WireFace | null;
+  /** On a stand of mine. */
+  mine: boolean;
   /** Face down but known to me alone: my own wire, or one I peeked at. */
   secret: boolean;
   /** Another seat's wire that I peeked at. */
   peeked: boolean;
 }
 
-export interface RowModel {
+export interface StandModel {
+  stand: number;
+  /** The seat that holds the stand. */
   seat: number;
   name: string;
   mine: boolean;
   active: boolean;
   announced: boolean;
+  /** Number of this stand among its owner's stands (1-based) and how many the owner holds. */
+  index: number;
+  count: number;
+  /** `Twój stojak 1/2`, `Ania · stojak 2/2`, `Bot 2`. */
+  title: string;
   slots: SlotModel[];
   /** Wires not cut yet. */
   uncut: number;
 }
 
-/** One row per seat, in seat order, from the receiving seat's view. */
-export function buildRows(view: WireView, name: (seat: number) => string): RowModel[] {
-  return view.rows.map((row, seat) => {
+/** One model per stand, in stand order, from the receiving seat's view. */
+export function buildStands(view: WireView, name: (seat: number) => string): StandModel[] {
+  return view.stands.map((row, stand) => {
+    const seat = view.owners[stand];
     const mine = seat === view.player;
+    const count = view.owners.filter((o) => o === seat).length;
+    const index = view.owners.slice(0, stand + 1).filter((o) => o === seat).length;
     const slots = row.map((s, slot): SlotModel => {
       const wire = s.wire ? parseWire(s.wire) : null;
       const secret = s.state === 'hidden' && wire !== null;
-      return { seat, slot, state: s.state, wire, secret, peeked: secret && !mine };
+      return { stand, slot, state: s.state, wire, mine, secret, peeked: secret && !mine };
     });
+    const part = count > 1 ? ` ${index}/${count}` : '';
+    const title = mine ? `Twój stojak${part}` : count > 1 ? `${name(seat)} · stojak${part}` : name(seat);
     return {
+      stand,
       seat,
       name: name(seat),
       mine,
       active: view.active === seat,
       announced: view.announced[seat] ?? false,
+      index,
+      count,
+      title,
       slots,
       uncut: slots.filter((s) => s.state !== 'cut').length,
     };
   });
 }
 
-/** My row first, then the others in seat order starting after me. */
-export function rowOrder(rows: RowModel[], me: number): RowModel[] {
-  const n = rows.length;
-  return Array.from({ length: n }, (_, i) => rows[(me + i) % n]);
+/** My stands first, then the others by seat starting after me (a seat's stands in order). */
+export function standOrder(stands: StandModel[], me: number, seats: number): StandModel[] {
+  const rank = (s: StandModel) => (s.seat - me + seats) % seats;
+  return [...stands].sort((a, b) => rank(a) - rank(b) || a.stand - b.stand);
 }
 
-/**
- * The sort positions a face-down wire may have, from the nearest wires that
- * are known on each side (rows are sorted, so the order says something).
- * Equal positions are allowed: numbers repeat.
- */
-export function slotBounds(row: WireSlot[], slot: number): { lo: number; hi: number } {
-  let lo = -Infinity;
-  let hi = Infinity;
-  for (let i = slot - 1; i >= 0; i--) {
-    const w = row[i].wire;
-    if (w) {
-      lo = parseWire(w).pos;
-      break;
-    }
-  }
-  for (let i = slot + 1; i < row.length; i++) {
-    const w = row[i].wire;
-    if (w) {
-      hi = parseWire(w).pos;
-      break;
-    }
-  }
-  return { lo, hi };
+// ---- Setup marks: the token pool ----
+
+export interface PoolEntry {
+  key: WireKey;
+  value: number;
+  left: number;
+  /** Tokens per value at the start (always at least 2). */
+  total: number;
 }
 
-export interface ValueOption {
-  wire: WireFace;
-  /** The value fits between the known neighbours of the pointed-at wire. */
-  plausible: boolean;
-}
-
-/** Offered values sorted by position, flagged by whether they can fit the slot. */
-export function valueOptions(keys: WireKey[], bounds: { lo: number; hi: number }): ValueOption[] {
-  return bySortPos(keys).map((k) => {
-    const wire = parseWire(k);
-    return { wire, plausible: wire.pos >= bounds.lo && wire.pos <= bounds.hi };
-  });
+/** The token pool by value, ascending. */
+export function tokenPool(view: WireView): PoolEntry[] {
+  return Object.entries(view.tokens_left)
+    .map(([key, left]) => ({ key, value: parseWire(key).pos, left, total: Math.max(2, left) }))
+    .sort((a, b) => a.value - b.value);
 }
 
 // ---- Equipment ----
@@ -179,7 +177,10 @@ const EQUIPMENT_TEXT: Record<string, EquipText> = {
   reveal_parity: { name: 'Test parzystości', hint: 'Wszyscy dowiadują się, czy numer zakrytego kabla jest parzysty.' },
   compare: { name: 'Porównanie', hint: 'Wszyscy dowiadują się, czy jeden zakryty kabel jest mniejszy od drugiego.' },
   swap_wires: { name: 'Zamiana kabli', hint: 'Dwa zakryte kable dwóch graczy zamieniają się miejscami.' },
-  double_guess: { name: 'Podwójne wskazanie', hint: 'Jedno wskazanie z dwiema wartościami: trafia, jeśli kabel jest którąkolwiek z nich.' },
+  double_guess: {
+    name: 'Podwójne wskazanie',
+    hint: 'Jedno wskazanie, w którym wybierasz dwa swoje kable o różnych wartościach: trafia, jeśli kabel ma którąkolwiek z nich.',
+  },
   absorb_failure: { name: 'Bezpiecznik', hint: 'Działa sam: pochłania jedną porażkę.' },
 };
 
@@ -191,28 +192,76 @@ export function equipmentHint(eq: Pick<WireEquipment, 'effect' | 'description'>)
   return EQUIPMENT_TEXT[eq.effect.type]?.hint ?? eq.description;
 }
 
-// ---- Interaction: pick positions and values on top of the legal moves ----
+// ---- Interaction: pick places on top of the legal moves ----
 
-export type Mode = { type: 'guess' } | { type: 'equip'; id: string } | { type: 'announce' };
+export type Mode = { type: 'guess' } | { type: 'equip'; id: string } | { type: 'announce' } | { type: 'detector' };
 
 export interface WireUi {
   mode: Mode;
-  /** Picked wires: one, or two for `pair` equipment. */
+  /** Picked target wires: one for a guess, two for the detector and for pair cards. */
   picks: Spot[];
-  /** Named values: one for a guess, up to two for a double guess. */
-  values: WireKey[];
+  /** Picked own wires: the wire I name (two for a double guess), or the one I mark. */
+  owns: Spot[];
 }
 
-export const initialUi = (): WireUi => ({ mode: { type: 'guess' }, picks: [], values: [] });
+export const initialUi = (): WireUi => ({ mode: { type: 'guess' }, picks: [], owns: [] });
 
-function planOf(ui: WireUi, equipment: WireEquipment[]): EquipmentPlan | null {
-  if (ui.mode.type !== 'equip') return null;
-  const id = ui.mode.id;
-  const eq = equipment.find((e) => e.id === id);
-  return eq ? equipmentPlan(eq.effect) : null;
+/** A legal move seen as the places it needs: targets to point at and own wires to name. */
+export interface Tuple {
+  move: WireMove;
+  targets: Spot[];
+  owns: Spot[];
 }
 
-const sameSpot = (a: Spot, b: Spot): boolean => a.seat === b.seat && a.slot === b.slot;
+function tupleOf(m: WireMove): Tuple | null {
+  switch (m.kind) {
+    case 'mark':
+    case 'announce':
+      return { move: m, targets: [], owns: [m.own] };
+    case 'guess':
+      return { move: m, targets: [m.target], owns: [m.own] };
+    case 'double_guess':
+      return { move: m, targets: [m.target], owns: [m.own, m.other] };
+    case 'double_detector':
+      return { move: m, targets: [m.a, m.b], owns: [m.own] };
+    case 'reveal_parity':
+    case 'peek':
+      return { move: m, targets: [m.target], owns: [] };
+    case 'compare':
+    case 'swap_wires':
+      return { move: m, targets: [m.a, m.b], owns: [] };
+    default:
+      return null;
+  }
+}
+
+/** Is the setup mark going on (the legal moves are marks)? */
+export const isMarking = (legal: WireMove[]): boolean => legal.some((m) => m.kind === 'mark');
+
+/** The legal moves the current mode can build, as tuples of places. */
+export function tuplesOf(legal: WireMove[], ui: WireUi): Tuple[] {
+  const want = (m: WireMove): boolean => {
+    if (m.kind === 'mark') return true;
+    if (isMarking(legal)) return false;
+    switch (ui.mode.type) {
+      case 'guess':
+        return m.kind === 'guess';
+      case 'detector':
+        return m.kind === 'double_detector';
+      case 'announce':
+        return m.kind === 'announce';
+      case 'equip':
+        return 'equipment' in m && m.equipment === ui.mode.id;
+    }
+  };
+  return legal.filter(want).flatMap((m) => tupleOf(m) ?? []);
+}
+
+/** How many targets and own wires the current mode needs. */
+export function needs(tuples: Tuple[]): { targets: number; owns: number } {
+  const first = tuples[0];
+  return first ? { targets: first.targets.length, owns: first.owns.length } : { targets: 0, owns: 0 };
+}
 
 /** Legal moves of one equipment card. */
 export function equipmentMoves(legal: WireMove[], id: string): WireMove[] {
@@ -226,171 +275,123 @@ export function usableEquipment(legal: WireMove[]): Set<string> {
   return ids;
 }
 
+/** Can the helper's double detector be used now? */
+export const detectorReady = (legal: WireMove[]): boolean => legal.some((m) => m.kind === 'double_detector');
+
 export function soloCutWires(legal: WireMove[]): WireKey[] {
   return bySortPos(legal.flatMap((m) => (m.kind === 'solo_cut' ? [m.wire] : [])));
 }
 
-/** The values I may name when pointing at `spot` with a plain guess. */
-export function guessValues(legal: WireMove[], spot: Spot): WireKey[] {
-  return legal.flatMap((m) => (m.kind === 'guess' && m.target === spot.seat && m.slot === spot.slot ? [m.wire] : []));
+/** Can I announce one of my wires now (mission rule `communication`)? */
+export function announceReady(legal: WireMove[]): boolean {
+  return legal.some((m) => m.kind === 'announce');
 }
 
-/** The pairs I may name when pointing at `spot` with a double guess card. */
-export function doubleOptions(legal: WireMove[], id: string, spot: Spot): [WireKey, WireKey][] {
-  return legal.flatMap((m): [WireKey, WireKey][] =>
-    m.kind === 'double_guess' && m.equipment === id && m.target === spot.seat && m.slot === spot.slot
-      ? [[m.wire, m.other]]
-      : [],
-  );
-}
-
-/** Values still offered for a double guess at `spot`, given the one already picked. */
-export function doubleValues(legal: WireMove[], id: string, spot: Spot, chosen: WireKey[]): WireKey[] {
-  const out = new Set<WireKey>();
-  for (const [a, b] of doubleOptions(legal, id, spot)) {
-    if (chosen.length === 0) {
-      out.add(a);
-      out.add(b);
-    } else if (chosen.length === 1) {
-      if (a === chosen[0]) out.add(b);
-      if (b === chosen[0]) out.add(a);
-    }
-  }
-  return [...out];
-}
-
-/** Wires that can start a pick in the current mode. */
-function firstPicks(legal: WireMove[], ui: WireUi, plan: EquipmentPlan | null): Set<string> {
-  const out = new Set<string>();
-  const add = (seat: number, slot: number) => out.add(posKey(seat, slot));
-  if (ui.mode.type === 'guess') {
-    for (const m of legal) if (m.kind === 'guess') add(m.target, m.slot);
-  } else if (ui.mode.type === 'announce') {
-    for (const m of legal) if (m.kind === 'announce') add(-1, m.slot);
-  } else if (ui.mode.type === 'equip') {
-    for (const m of equipmentMoves(legal, ui.mode.id)) {
-      if (plan === 'pair' && (m.kind === 'compare' || m.kind === 'swap_wires')) {
-        add(m.a.seat, m.a.slot);
-        add(m.b.seat, m.b.slot);
-      } else if ('target' in m) add(m.target, m.slot);
-    }
-  }
-  return out;
-}
-
-/** Wires partnered with `first` in a pair card. */
-function partners(legal: WireMove[], id: string, first: Spot): Set<string> {
-  const out = new Set<string>();
-  for (const m of equipmentMoves(legal, id)) {
-    if (m.kind !== 'compare' && m.kind !== 'swap_wires') continue;
-    if (sameSpot(m.a, first)) out.add(spotKey(m.b));
-    if (sameSpot(m.b, first)) out.add(spotKey(m.a));
-  }
-  return out;
+export interface Pickable {
+  targets: Set<string>;
+  owns: Set<string>;
 }
 
 /**
- * Face-down wires that can be tapped now, as `seat:slot` keys. Announcing
- * targets my own wires, which are keyed with `me` as the seat.
+ * The places that can be tapped next. Targets and own wires may be tapped in
+ * any order; a tap must stay inside some legal move together with what is
+ * already picked. With a full set of picks a tap replaces them.
  */
-export function pickable(legal: WireMove[], ui: WireUi, equipment: WireEquipment[], me: number): Set<string> {
-  const plan = planOf(ui, equipment);
-  const first = firstPicks(legal, ui, plan);
-  const out = new Set<string>();
-  for (const k of first) out.add(k.startsWith('-1:') ? posKey(me, Number(k.slice(3))) : k);
-  if (ui.mode.type === 'equip' && plan === 'pair' && ui.picks.length === 1) {
-    for (const k of partners(legal, ui.mode.id, ui.picks[0])) out.add(k);
+export function pickable(legal: WireMove[], ui: WireUi): Pickable {
+  const tuples = tuplesOf(legal, ui);
+  const n = needs(tuples);
+  const targets = new Set<string>();
+  const owns = new Set<string>();
+  for (const t of tuples) {
+    const ownFits = subset(ui.owns, t.owns);
+    const tgtFits = subset(ui.picks, t.targets);
+    if (ownFits && (ui.picks.length >= n.targets || tgtFits)) for (const s of t.targets) targets.add(spotKey(s));
+    if (tgtFits && (ui.owns.length >= n.owns || ownFits)) for (const s of t.owns) owns.add(spotKey(s));
   }
-  return out;
+  return { targets, owns };
 }
 
-/** Starts or changes a mode; tapping the active equipment (or announce) again cancels it. */
+/** Starts or changes a mode; tapping the active card, helper or announce again cancels it. */
 export function setMode(ui: WireUi, mode: Mode): WireUi {
   const same =
     ui.mode.type === mode.type && (mode.type !== 'equip' || (ui.mode.type === 'equip' && ui.mode.id === mode.id));
-  return { mode: same ? { type: 'guess' } : mode, picks: [], values: [] };
+  return { mode: same ? { type: 'guess' } : mode, picks: [], owns: [] };
 }
 
-/** Taps a wire: picks it, or drops the pick when it is tapped again. */
-export function tapSlot(ui: WireUi, legal: WireMove[], equipment: WireEquipment[], spot: Spot, me: number): WireUi {
+/** Drops picks that no legal move can combine with the other list. */
+function prune(ui: WireUi, tuples: Tuple[], keep: 'picks' | 'owns'): WireUi {
+  if (keep === 'picks') {
+    const owns = ui.owns.filter((o) => tuples.some((t) => subset(ui.picks, t.targets) && contains(t.owns, o)));
+    return { ...ui, owns };
+  }
+  const picks = ui.picks.filter((p) => tuples.some((t) => subset(ui.owns, t.owns) && contains(t.targets, p)));
+  return { ...ui, picks };
+}
+
+/** Taps a wire: picks it as a target or as my own wire, or drops the pick when it is tapped again. */
+export function tapSpot(ui: WireUi, legal: WireMove[], spot: Spot): WireUi {
+  if (contains(ui.picks, spot)) return { ...ui, picks: ui.picks.filter((p) => !sameSpot(p, spot)) };
+  if (contains(ui.owns, spot)) return { ...ui, owns: ui.owns.filter((p) => !sameSpot(p, spot)) };
+  const ok = pickable(legal, ui);
+  const tuples = tuplesOf(legal, ui);
+  const n = needs(tuples);
   const key = spotKey(spot);
-  if (ui.picks.some((p) => sameSpot(p, spot))) {
-    return { ...ui, picks: ui.picks.filter((p) => !sameSpot(p, spot)), values: [] };
+  if (ok.targets.has(key)) {
+    const picks = ui.picks.length < n.targets ? [...ui.picks, spot] : [spot];
+    return prune({ ...ui, picks }, tuples, 'picks');
   }
-  const plan = planOf(ui, equipment);
-  const allowed = pickable(legal, ui, equipment, me);
-  if (!allowed.has(key)) return ui;
-  if (ui.mode.type === 'equip' && plan === 'pair' && ui.picks.length === 1) {
-    if (partners(legal, ui.mode.id, ui.picks[0]).has(key)) return { ...ui, picks: [ui.picks[0], spot] };
+  if (ok.owns.has(key)) {
+    const owns = ui.owns.length < n.owns ? [...ui.owns, spot] : [spot];
+    return prune({ ...ui, owns }, tuples, 'owns');
   }
-  return { ...ui, picks: [spot], values: [] };
+  // A wire that does not go with the current picks but is legal on its own starts over.
+  if (tuples.some((t) => contains(t.targets, spot))) return prune({ ...ui, picks: [spot] }, tuples, 'picks');
+  if (tuples.some((t) => contains(t.owns, spot))) return prune({ ...ui, owns: [spot] }, tuples, 'owns');
+  return ui;
 }
 
-/** Values offered for the current pick (empty until a wire is picked). */
-export function offeredValues(ui: WireUi, legal: WireMove[]): WireKey[] {
-  const spot = ui.picks[0];
-  if (!spot) return [];
-  if (ui.mode.type === 'guess') return guessValues(legal, spot);
-  if (ui.mode.type === 'equip') return doubleValues(legal, ui.mode.id, spot, ui.values);
-  return [];
+/** The legal move the current picks add up to, or null while incomplete. */
+export function readyMove(ui: WireUi, legal: WireMove[]): WireMove | null {
+  const tuples = tuplesOf(legal, ui);
+  const n = needs(tuples);
+  if (ui.picks.length !== n.targets || ui.owns.length !== n.owns) return null;
+  if (n.targets === 0 && n.owns === 0) return null;
+  return tuples.find((t) => subset(ui.picks, t.targets) && subset(ui.owns, t.owns))?.move ?? null;
 }
 
-/** Toggles a named value: one for a guess, up to two for a double guess. */
-export function toggleValue(ui: WireUi, key: WireKey): WireUi {
-  if (ui.values.includes(key)) return { ...ui, values: ui.values.filter((v) => v !== key) };
-  const max = ui.mode.type === 'equip' ? 2 : 1;
-  const values = max === 1 ? [key] : ui.values.length >= max ? [key] : [...ui.values, key];
-  return { ...ui, values };
+/** What the next tap is for, for the hint above the stands. */
+export type Step = 'target' | 'own' | 'confirm';
+
+export function nextStep(ui: WireUi, legal: WireMove[]): Step {
+  const n = needs(tuplesOf(legal, ui));
+  if (ui.picks.length < n.targets) return 'target';
+  if (ui.owns.length < n.owns) return 'own';
+  return 'confirm';
 }
 
-/** The legal move the current picks and values add up to, or null while incomplete. */
-export function readyMove(ui: WireUi, legal: WireMove[], equipment: WireEquipment[]): WireMove | null {
-  const [p0, p1] = ui.picks;
-  if (!p0) return null;
-  if (ui.mode.type === 'guess') {
-    const wire = ui.values[0];
-    if (!wire) return null;
-    return legal.find((m) => m.kind === 'guess' && m.target === p0.seat && m.slot === p0.slot && m.wire === wire) ?? null;
-  }
-  if (ui.mode.type === 'announce') {
-    return legal.find((m) => m.kind === 'announce' && m.slot === p0.slot) ?? null;
-  }
-  const id = ui.mode.id;
-  const plan = planOf(ui, equipment);
-  const moves = equipmentMoves(legal, id);
-  if (plan === 'target') {
-    return moves.find((m) => 'target' in m && m.target === p0.seat && m.slot === p0.slot) ?? null;
-  }
-  if (plan === 'pair') {
-    if (!p1) return null;
-    const pairs = moves.filter((m) => m.kind === 'compare' || m.kind === 'swap_wires');
-    // The picked order first (a compare reads "a below b"), then the reverse.
-    return (
-      pairs.find((m) => 'a' in m && sameSpot(m.a, p0) && sameSpot(m.b, p1)) ??
-      pairs.find((m) => 'a' in m && sameSpot(m.a, p1) && sameSpot(m.b, p0)) ??
-      null
-    );
-  }
-  if (plan === 'double') {
-    if (ui.values.length !== 2) return null;
-    const [x, y] = ui.values;
-    return (
-      moves.find(
-        (m) =>
-          m.kind === 'double_guess' &&
-          m.target === p0.seat &&
-          m.slot === p0.slot &&
-          ((m.wire === x && m.other === y) || (m.wire === y && m.other === x)),
-      ) ?? null
-    );
-  }
-  return null;
+/** My own wires that cannot be named now (no legal move uses them): they are dimmed. */
+export function dimmedOwn(view: WireView, ui: WireUi, legal: WireMove[]): Set<string> {
+  const out = new Set<string>();
+  if (view.active !== view.player || view.outcome) return out;
+  const n = needs(tuplesOf(legal, ui));
+  if (n.owns === 0) return out;
+  const ok = pickable(legal, ui).owns;
+  view.stands.forEach((row, stand) => {
+    if (view.owners[stand] !== view.player) return;
+    row.forEach((s, slot) => {
+      const k = spotKey({ stand, slot });
+      if (s.state !== 'cut' && !ok.has(k) && !contains(ui.owns, { stand, slot })) out.add(k);
+    });
+  });
+  return out;
 }
 
 // ---- Texts (Polish) ----
 
 export interface TextCtx {
   me: number;
+  /** The seat that holds each stand. */
+  owners: number[];
   name(seat: number): string;
   isBot(seat: number): boolean;
   equipment: WireEquipment[];
@@ -401,12 +402,28 @@ function did(ctx: TextCtx, seat: number, verb: string): string {
   return ctx.isBot(seat) ? verb : `${verb}(a)`;
 }
 
+/** `(stojak 2/2)` for a seat that holds more than one stand, else ''. */
+function standNote(ctx: TextCtx, stand: number): string {
+  const seat = ctx.owners[stand];
+  const count = ctx.owners.filter((o) => o === seat).length;
+  if (count < 2) return '';
+  const index = ctx.owners.slice(0, stand + 1).filter((o) => o === seat).length;
+  return ` (stojak ${index}/${count})`;
+}
+
 /** "3. kabel Ani"-style phrase; names are not declined, so people read "gracza Ola". */
-function wireOf(ctx: TextCtx, seat: number, slot: number): string {
-  const n = `${slot + 1}.`;
-  if (seat === ctx.me) return `Twój ${n} kabel`;
-  if (ctx.isBot(seat)) return `${n} kabel Bota ${seat + 1}`;
-  return `${n} kabel gracza ${ctx.name(seat)}`;
+function wireOf(ctx: TextCtx, s: Spot): string {
+  const n = `${s.slot + 1}.`;
+  const seat = ctx.owners[s.stand];
+  const note = standNote(ctx, s.stand);
+  if (seat === ctx.me) return `Twój ${n} kabel${note}`;
+  if (ctx.isBot(seat)) return `${n} kabel Bota ${seat + 1}${note}`;
+  return `${n} kabel gracza ${ctx.name(seat)}${note}`;
+}
+
+/** The actor's own wire: `swój 2. kabel (stojak 1/2)`. */
+function ownOf(ctx: TextCtx, s: Spot): string {
+  return `swój ${s.slot + 1}. kabel${standNote(ctx, s.stand)}`;
 }
 
 function equipLabel(ctx: TextCtx, id: string): string {
@@ -415,27 +432,40 @@ function equipLabel(ctx: TextCtx, id: string): string {
 }
 
 export function spotText(ctx: TextCtx, s: Spot): string {
-  return wireOf(ctx, s.seat, s.slot);
+  return wireOf(ctx, s);
 }
 
-/** One log line, e.g. `Bot 2 wskazał 3. kabel gracza Ania: 7 – trafienie`. */
+/** What I pick, in words, for the confirm button: `swój 2. kabel (stojak 1/2)`. */
+export function ownText(ctx: TextCtx, s: Spot): string {
+  return ownOf(ctx, s);
+}
+
+const noToken = (hit: boolean, no_token: boolean): string => (!hit && no_token ? ' (brak żetonu tej wartości)' : '');
+
+/** One log line, e.g. `Bot 2 wskazał 3. kabel gracza Ania, wybierając swój 1. kabel: 7 – trafienie`. */
 export function logText(ev: WireLogEvent, ctx: TextCtx): string {
+  const actor = 'actor' in ev ? ctx.name(ev.actor) : '';
   switch (ev.type) {
+    case 'mark':
+      return `${actor} ${did(ctx, ev.actor, 'oznaczył')} ${ownOf(ctx, ev.own)}: ${wireText(ev.wire)}`;
     case 'guess': {
-      const who = `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'wskazał')}`;
       const named = ev.wire ? `: ${wireText(ev.wire)}` : '';
-      return `${who} ${wireOf(ctx, ev.target, ev.slot)}${named} – ${ev.hit ? 'trafienie' : 'pudło'}`;
+      return `${actor} ${did(ctx, ev.actor, 'wskazał')} ${wireOf(ctx, ev.target)}, wybierając ${ownOf(ctx, ev.own)}${named} – ${ev.hit ? 'trafienie' : 'pudło'}${noToken(ev.hit, ev.no_token)}`;
     }
     case 'solo_cut':
-      return `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'przeciął')} samodzielnie wszystkie kable ${wireText(ev.wire)} (${ev.count})`;
+      return `${actor} ${did(ctx, ev.actor, 'przeciął')} samodzielnie wszystkie kable ${wireText(ev.wire)} (${ev.count})`;
     case 'double_guess': {
-      const who = `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'wskazał')}`;
       const named = ev.wires ? `: ${wireText(ev.wires[0])} lub ${wireText(ev.wires[1])}` : '';
       const result = ev.hit ? `trafienie${ev.cut ? ` (przecięto ${wireText(ev.cut)})` : ''}` : 'pudło';
-      return `${who} podwójnie ${wireOf(ctx, ev.target, ev.slot)}${named} – ${result}`;
+      return `${actor} ${did(ctx, ev.actor, 'wskazał')} podwójnie ${wireOf(ctx, ev.target)}, wybierając ${ownOf(ctx, ev.own[0])} i ${ownOf(ctx, ev.own[1])}${named} – ${result}${noToken(ev.hit, ev.no_token)}`;
+    }
+    case 'double_detector': {
+      const named = ev.wire ? `: ${wireText(ev.wire)}` : '';
+      const result = ev.hit ? `trafienie${ev.cut ? ` (przecięto ${wireOf(ctx, ev.cut)})` : ''}` : 'pudło';
+      return `${actor} ${did(ctx, ev.actor, 'użył')} podwójnego wykrywacza: ${wireOf(ctx, ev.a)} i ${wireOf(ctx, ev.b)}, wybierając ${ownOf(ctx, ev.own)}${named} – ${result}${noToken(ev.hit, ev.no_token)}`;
     }
     case 'announce':
-      return `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'ujawnił')} swój ${ev.slot + 1}. kabel: ${wireText(ev.wire)}`;
+      return `${actor} ${did(ctx, ev.actor, 'ujawnił')} ${ownOf(ctx, ev.own)}: ${wireText(ev.wire)}`;
     case 'parity': {
       const what =
         ev.residue === null
@@ -445,16 +475,16 @@ export function logText(ev: WireLogEvent, ctx: TextCtx): string {
               ? 'jest parzysty'
               : 'jest nieparzysty'
             : `daje resztę ${ev.residue} z dzielenia przez ${ev.modulus}`;
-      return `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${wireOf(ctx, ev.target, ev.slot)} ${what}`;
+      return `${actor} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${wireOf(ctx, ev.target)} ${what}`;
     }
     case 'compare': {
       const rel = ev.or_equal ? 'nie jest większy niż' : 'jest mniejszy niż';
-      return `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${spotText(ctx, ev.a)} ${rel} ${spotText(ctx, ev.b)}? – ${ev.holds ? 'tak' : 'nie'}`;
+      return `${actor} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${spotText(ctx, ev.a)} ${rel} ${spotText(ctx, ev.b)}? – ${ev.holds ? 'tak' : 'nie'}`;
     }
     case 'peek':
-      return `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'zerknął')} (karta „${equipLabel(ctx, ev.equipment)}”) na ${wireOf(ctx, ev.target, ev.slot)}`;
+      return `${actor} ${did(ctx, ev.actor, 'zerknął')} (karta „${equipLabel(ctx, ev.equipment)}”) na ${wireOf(ctx, ev.target)}`;
     case 'swap':
-      return `${ctx.name(ev.actor)} ${did(ctx, ev.actor, 'zamienił')} kable (karta „${equipLabel(ctx, ev.equipment)}”): ${spotText(ctx, ev.a)} ↔ ${spotText(ctx, ev.b)}`;
+      return `${actor} ${did(ctx, ev.actor, 'zamienił')} kable (karta „${equipLabel(ctx, ev.equipment)}”): ${spotText(ctx, ev.a)} ↔ ${spotText(ctx, ev.b)}`;
     case 'absorb':
       return `Karta „${equipLabel(ctx, ev.equipment)}” pochłonęła porażkę`;
   }
@@ -477,8 +507,35 @@ export function outcomeText(o: WireOutcome): { title: string; detail: string } {
 export function turnText(view: WireView, ctx: TextCtx): string {
   if (view.outcome) return outcomeText(view.outcome).title;
   if (view.active === null) return '';
-  if (view.active === ctx.me) return 'Twoja kolej';
-  return `Kolej: ${ctx.isBot(view.active) ? `Bot ${view.active + 1}` : ctx.name(view.active)}`;
+  if (view.active === ctx.me) return view.marking ? 'Twoja kolej: oznacz kabel' : 'Twoja kolej';
+  const who = ctx.isBot(view.active) ? `Bot ${view.active + 1}` : ctx.name(view.active);
+  return `Kolej: ${who}${view.marking ? ' (oznacza kabel)' : ''}`;
+}
+
+/** What the sticky bar tells me to do next while I build a move. */
+export function stepHint(ui: WireUi, legal: WireMove[], equipment: WireEquipment[]): string {
+  const step = nextStep(ui, legal);
+  if (isMarking(legal)) return 'Oznacz jeden swój kabel: dotknij go, aby położyć na nim żeton z jego wartością.';
+  const mode = ui.mode;
+  const eq = mode.type === 'equip' ? equipment.find((e) => e.id === mode.id) : undefined;
+  const card = eq ? `Karta „${equipmentName(eq)}”: ` : '';
+  if (mode.type === 'announce') return 'Dotknij swojego kabla, który chcesz ujawnić wszystkim.';
+  if (mode.type === 'detector') {
+    if (step === 'target') return `Podwójny wykrywacz: dotknij dwóch zakrytych kabli na jednym cudzym stojaku (${ui.picks.length}/2).`;
+    if (step === 'own') return 'Teraz dotknij swojego kabla: jego wartość to Twój strzał.';
+    return 'Sprawdź wybór i potwierdź.';
+  }
+  const plan = eq ? equipmentPlan(eq.effect) : null;
+  if (plan === 'pair') return `${card}dotknij dwóch zakrytych kabli (${ui.picks.length}/2).`;
+  if (plan === 'target') return `${card}dotknij zakrytego kabla innego gracza.`;
+  if (plan === 'double') {
+    if (step === 'target') return `${card}dotknij zakrytego kabla innego gracza.`;
+    if (step === 'own') return `${card}dotknij dwóch swoich kabli o różnych wartościach (${ui.owns.length}/2).`;
+    return 'Sprawdź wybór i potwierdź.';
+  }
+  if (step === 'target') return 'Twój ruch: dotknij zakrytego kabla innego gracza, aby go wskazać.';
+  if (step === 'own') return 'Teraz dotknij swojego kabla: jego wartość to Twój strzał. Wybierasz od razu, żeby nikt nie wyczytał nic z Twojego wahania.';
+  return 'Sprawdź wybór i potwierdź.';
 }
 
 /** Short Polish notes on the mission rules in effect, for the rules panel. */
@@ -489,7 +546,7 @@ export function ruleNotes(view: WireView): string[] {
   if (nums.length) {
     const lo = Math.min(...nums.map((w) => w.value ?? Infinity));
     const hi = Math.max(...nums.map((w) => w.value ?? -Infinity));
-    notes.push(`Kable numerowane ${lo}–${hi}, po ${nums[0].copies} z każdego numeru (rzędy są posortowane rosnąco).`);
+    notes.push(`Kable numerowane ${lo}–${hi}, po ${nums[0].copies} z każdego numeru (stojaki są posortowane rosnąco).`);
   }
   const hazards = wires.filter((w) => w.kind === 'hazard');
   if (hazards.length) notes.push(`Niebezpieczne kable (!) kończą grę przegraną, gdy zostaną ujawnione: ${hazards.length}.`);
@@ -499,6 +556,8 @@ export function ruleNotes(view: WireView): string[] {
   if (!view.toggles.public_claims) notes.push('Wartość nazwana w nieudanym wskazaniu pozostaje tajna.');
   if (view.rules.hidden_tokens) notes.push('Nieudane wskazanie nie zostawia znacznika.');
   if (view.rules.communication) notes.push('Każdy gracz może raz ujawnić jeden swój kabel.');
+  if (!view.rules.setup_marks) notes.push('Bez oznaczania kabli na starcie.');
+  if (!view.rules.helpers) notes.push('Bez kart pomocników.');
   if (view.rules.sequence.length) {
     const groups = view.rules.sequence.map((g) => {
       const ps = g.map((k) => parseWire(k).pos);
