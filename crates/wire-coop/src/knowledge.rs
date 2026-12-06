@@ -20,7 +20,10 @@
 //!   facts of those two stands stale: they are dropped.
 //!
 //! The domains are exact for what the bot needs most: a guess whose slot has
-//! a single possible type is certain.
+//! a single possible type is certain. A wire pinned by a public claim counts
+//! as known, so the sampler is uniform over the fills of the *remaining*
+//! unseen cards. That differs slightly from the exact dealing odds given the
+//! claim (the pinned copy could have been any of the copies of its type).
 //!
 //! For probabilities, [`Knowledge::chain`] samples full fills consistent with
 //! all constraints. The face-down wires between two known wires of a stand (a
