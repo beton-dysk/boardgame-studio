@@ -3,13 +3,14 @@
 // Routes: `/` (the lobby of the last used tab), `/g/<game>` (the lobby of one
 // game) and `/r/<code>` (a room; the room says which game it plays).
 
+import './tokens.css';
 import './style.css';
 import './wire.css';
 import { forge, type Forge } from './cardforge';
 import { h } from './dom';
 import { DEFAULT_GAME, isGameId, roomGame, TABS, tabOf, wireGame, type GameTab } from './games';
 import { ApiError, createRoom, getRoom, listGames, loadToken, Session, type CreateRoomReq } from './net';
-import { renderTable, type TableCtx } from './table';
+import { renderTable, WIDE_QUERY, type TableCtx } from './table';
 import {
   isWireState,
   type GameId,
@@ -115,6 +116,8 @@ function route(name: string | null = null): void {
 }
 
 window.addEventListener('popstate', () => route());
+// The civ-draft table has a wide and a stacked layout: redraw when the screen crosses the line (rotation, resize).
+window.matchMedia(WIDE_QUERY).addEventListener('change', () => render());
 document.addEventListener('visibilitychange', () => {
   const r = app.room;
   // Phones drop sockets in the background: reconnect as soon as the page is back.
@@ -262,11 +265,13 @@ function styleSwitch(): HTMLElement | null {
   );
 }
 
-function header(title: string, extra?: Node | null, game: GameId = DEFAULT_GAME): HTMLElement {
+/** The slim page header: brand, (on the home page) the game tabs, title, connection dot, card style. */
+function header(title: string, extra?: Node | null, game: GameId = DEFAULT_GAME, withTabs = false): HTMLElement {
   const home = `/g/${game}`;
   return h(
-    'header.top',
+    `header.top${withTabs ? '.with-tabs' : ''}`,
     h('a.brand', { href: home, onclick: (e: Event) => (e.preventDefault(), navigate(home)) }, tabOf(game).brand),
+    withTabs ? tabsNav(game) : null,
     h('div.title', title),
     extra ?? null,
     styleSwitch(),
@@ -338,7 +343,7 @@ function homeView(): HTMLElement {
     h('h2', 'Dołącz do pokoju'),
     h('div.row', codeInput, h('button', { type: 'submit' }, 'Dołącz')),
   );
-  return h('div.page', header(tab.title, null, tab.id), tabsNav(tab.id), h('main.home', { 'data-game': tab.id }, create, join));
+  return h('div.page', header(tab.title, null, tab.id, true), h('main.home', { 'data-game': tab.id }, create, join));
 }
 
 /** Creates a room, remembers the name and opens the room. Throws for the form to show. */
@@ -559,6 +564,8 @@ function roomView(r: RoomState): HTMLElement {
     };
     const v = r.state.view;
     const title = r.over ? 'Koniec gry' : `Epoka ${['I', 'II', 'III'][v.age - 1]} · tura ${Math.min(v.turn, 6)}/6`;
+    // The civ-draft table opts into the full-screen table layout (no page scroll on wide screens).
+    page.classList.add('table-mode');
     page.append(header(title, dot), renderTable(ctx));
   }
   if (r.notice) page.append(h('div.toast', r.notice));
@@ -578,7 +585,7 @@ function joinView(r: RoomState): HTMLElement {
   const free = info.seats.filter((s) => s.kind === 'human' && !s.taken).length;
   const nameInput = nameField();
   return h(
-    'main',
+    'main.join',
     h(
       'form.card-box',
       {
@@ -650,7 +657,7 @@ function lobbyView(r: RoomState): HTMLElement {
     }
   };
   return h(
-    'main',
+    'main.lobby',
     h(
       'section.card-box',
       h('h2', 'Zaproś graczy'),

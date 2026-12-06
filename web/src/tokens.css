@@ -1,0 +1,58 @@
+/* Design tokens shared by every game screen (colours, spacing, radii, sizes).
+   Imported first; style.css and wire.css only reference these variables. */
+
+:root {
+  /* Colours */
+  --bg: #1d1b22;
+  --panel: #2a2731;
+  --panel-2: #34303d;
+  --panel-3: #15131a;
+  --border: #3a3543;
+  --border-strong: #514b5c;
+  --text: #f1edf6;
+  --muted: #a9a2b5;
+  --accent: #f2b84b;
+  --accent-ink: #241a05;
+  --ok: #4fbf72;
+  --warn: #e0703a;
+  --bad: #8a8592;
+  --danger: #ff8f7a;
+
+  /* Card categories */
+  --raw: #8b5a2b;
+  --manufactured: #8a8f98;
+  --civilian: #2f6fd6;
+  --commercial: #d9a520;
+  --military: #c8352b;
+  --scientific: #2e9b4f;
+  --guild: #7a4bb5;
+
+  /* Spacing scale */
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+
+  /* Shape */
+  --radius-s: 8px;
+  --radius: 12px;
+  --radius-l: 14px;
+
+  /* Layout */
+  --header-h: 44px;
+  --side-w: 300px;
+  --nb-w: 230px;
+  --text-max: 720px;
+  --safe-t: env(safe-area-inset-top);
+  --safe-b: env(safe-area-inset-bottom);
+
+  color-scheme: dark;
+}
+
+/* Phones: slimmer chrome. */
+@media (max-width: 599px) {
+  :root {
+    --header-h: 40px;
+    --gap-3: 10px;
+  }
+}
