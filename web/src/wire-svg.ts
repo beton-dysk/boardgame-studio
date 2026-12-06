@@ -35,6 +35,8 @@ export interface WireDrawing {
   mine?: boolean;
   /** Seen only by the viewer (a peek). */
   peeked?: boolean;
+  /** Info tokens lie in the mark slot in front of the wire, not on the wire. */
+  inSlot?: boolean;
 }
 
 /** What the drawing shows, decided from state and knowledge. */
@@ -68,7 +70,7 @@ export function wireLook(d: WireDrawing): WireLook {
     value,
     back,
     cut,
-    token: marked && kind === 'number' ? value : null,
+    token: !d.inSlot && marked && kind === 'number' ? value : null,
     secret: d.state === 'hidden' && kind !== null && (d.peeked ?? false),
   };
 }
@@ -231,6 +233,7 @@ export function wireDefsSvg(): string {
     '<rect width="8" height="8" fill="#e6e9ed"/><rect width="2.4" height="8" fill="#aab1ba"/></pattern>' +
     '<pattern id="wc-back" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
     '<rect width="7" height="7" fill="#454054"/><rect width="2.2" height="7" fill="#58526a"/></pattern>' +
+    '<radialGradient id="wc-green" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#8be9a4"/><stop offset="1" stop-color="#2f9e55"/></radialGradient>' +
     '</defs></svg>'
   );
 }

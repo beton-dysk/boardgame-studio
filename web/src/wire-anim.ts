@@ -10,6 +10,7 @@
 // two end points (`poolTokenId` and `wireId`), only the keyframes are missing.
 
 import type { Spot, WireLogEvent, WireView } from './types';
+import { buildTrack, trackTokenId } from './wire-track';
 
 // ---- Stable element ids ----
 
@@ -44,7 +45,13 @@ export type AnimKind =
   /** The failure counter went up. */
   | 'fail'
   /** A helper or an equipment card was used. */
-  | 'card';
+  | 'card'
+  /** A green token was placed under or on a number of the progress track. */
+  | 'place'
+  /** A card turned over (a helper that was used). */
+  | 'flip'
+  /** An equipment card was unlocked. */
+  | 'unlock';
 
 export interface AnimEvent {
   kind: AnimKind;
@@ -63,6 +70,10 @@ export interface Snapshot {
   usedHelpers: number[];
   /** Equipment id -> uses left. */
   uses: Record<string, number>;
+  /** Track item key -> where its green token lies (`none`, `under`, `on`). */
+  track: Record<string, string>;
+  /** Equipment ids that were unlocked. */
+  unlocked: string[];
   /** Highest log number seen. */
   lastN: number;
   logLen: number;
@@ -78,6 +89,8 @@ export function snapshot(v: WireView, key = ''): Snapshot {
     failures: v.failures,
     usedHelpers: v.helpers.filter((hp) => hp.used).map((hp) => hp.seat),
     uses: Object.fromEntries(v.equipment.map((e) => [e.id, e.uses_left])),
+    track: Object.fromEntries(buildTrack(v).map((i) => [i.key, i.token])),
+    unlocked: v.equipment.filter((e) => e.unlocked !== false).map((e) => e.id),
     lastN: v.log.reduce((m, e) => Math.max(m, e.n), -1),
     logLen: v.log_len,
   };
@@ -139,7 +152,15 @@ export function diffViews(prev: Snapshot | null, next: WireView, key = ''): Anim
   }
 
   if (now.failures > prev.failures) out.push({ kind: 'fail', id: FAILURES_ID });
-  for (const seat of now.usedHelpers) if (!prev.usedHelpers.includes(seat)) out.push({ kind: 'card', id: helperId(seat) });
+  for (const seat of now.usedHelpers) {
+    if (prev.usedHelpers.includes(seat)) continue;
+    out.push({ kind: 'card', id: helperId(seat) });
+    out.push({ kind: 'flip', id: helperId(seat) });
+  }
+  for (const [key, token] of Object.entries(now.track)) {
+    if (token !== 'none' && prev.track[key] !== undefined && prev.track[key] !== token) out.push({ kind: 'place', id: trackTokenId(key) });
+  }
+  for (const id of now.unlocked) if (!prev.unlocked.includes(id) && prev.uses[id] !== undefined) out.push({ kind: 'unlock', id: equipmentId(id) });
   for (const [id, left] of Object.entries(now.uses)) {
     if (prev.uses[id] !== undefined && left < prev.uses[id]) out.push({ kind: 'card', id: equipmentId(id) });
   }
