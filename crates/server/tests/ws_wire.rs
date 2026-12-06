@@ -107,6 +107,14 @@ fn choose(state: &Value, n: usize) -> Value {
     if !marks.is_empty() {
         return marks[n % marks.len()].clone();
     }
+    // The helper card: its double detector is a main action.
+    let detectors: Vec<&Value> = legal
+        .iter()
+        .filter(|m| m["kind"] == "double_detector")
+        .collect();
+    if n % 4 == 1 && !detectors.is_empty() {
+        return detectors[n % detectors.len()].clone();
+    }
     let free: Vec<&Value> = legal
         .iter()
         .filter(|m| {
@@ -162,13 +170,50 @@ fn assert_no_leak(state: &Value, seat: usize, state_room: &server::room::Room) {
     }
     // Moves never point at a stand of the seat itself and always name an
     // own wire.
+    let stand_of = |m: &Value, field: &str| m[field]["stand"].as_u64().unwrap() as usize;
     for m in state["legal"].as_array().unwrap() {
-        if m["kind"] == "guess" {
-            let target = m["target"]["stand"].as_u64().unwrap() as usize;
-            let own = m["own"]["stand"].as_u64().unwrap() as usize;
-            assert_ne!(game.owners[target], seat);
-            assert_eq!(game.owners[own], seat);
+        match m["kind"].as_str().unwrap() {
+            "guess" => {
+                assert_ne!(game.owners[stand_of(m, "target")], seat);
+                assert_eq!(game.owners[stand_of(m, "own")], seat);
+            }
+            "double_detector" => {
+                // Two different wires on one stand of another seat.
+                assert_eq!(stand_of(m, "a"), stand_of(m, "b"));
+                assert_ne!(m["a"]["slot"], m["b"]["slot"]);
+                assert_ne!(game.owners[stand_of(m, "a")], seat);
+                assert_eq!(game.owners[stand_of(m, "own")], seat);
+            }
+            "mark" => assert_eq!(game.owners[stand_of(m, "own")], seat),
+            _ => {}
         }
+    }
+    // Helpers are public: one per seat, with the uses left.
+    let helpers = view["helpers"].as_array().unwrap();
+    assert_eq!(helpers.len(), game.players);
+    for (p, h) in helpers.iter().enumerate() {
+        assert_eq!(h["seat"], p);
+        assert_eq!(h["uses"], 1);
+        assert_eq!(h["uses_left"], u32::from(!game.helper_used[p]));
+        assert_eq!(h["used"], game.helper_used[p]);
+    }
+    // The setup marking: whose turn, who has marked, pool counts.
+    assert_eq!(view["marking"], game.marking);
+    let marked = view["marked"].as_array().unwrap();
+    assert_eq!(marked.len(), game.players);
+    if game.marking {
+        assert_eq!(view["active"], game.active);
+        assert!(marked[game.active..].iter().all(|m| *m == false));
+        assert!(state["legal"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["kind"] == "mark"));
+    } else if game.rules.setup_marks {
+        assert!(marked.iter().all(|m| *m == true));
+    }
+    for (key, left) in view["tokens_left"].as_object().unwrap() {
+        assert!(left.as_u64().unwrap() <= 2, "{key} has at most 2 tokens");
     }
 }
 
@@ -193,6 +238,24 @@ async fn games_endpoint_lists_games_missions_and_equipment() {
         .unwrap();
     assert_eq!(basic["players"], json!({"min": 2, "max": 5}));
     assert!(basic["description"].is_string());
+    // Mission cards: number, Polish title and the two sides, sorted by number.
+    let numbers: Vec<u64> = missions
+        .iter()
+        .map(|m| m["number"].as_u64().unwrap())
+        .collect();
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{numbers:?}");
+    assert_eq!(numbers[0], 1);
+    for m in missions {
+        assert!(!m["title"].as_str().unwrap().is_empty());
+        assert!(!m["card"]["front"].as_str().unwrap().is_empty());
+        assert!(!m["card"]["back"].as_str().unwrap().is_empty());
+    }
+    let helpers = wire["options"]["helpers"].as_array().unwrap();
+    assert!(!helpers.is_empty());
+    assert!(helpers.iter().all(|h| h["id"].is_string()
+        && h["name"].is_string()
+        && h["description"].is_string()
+        && h["effect"]["type"] == "double_detector"));
     let equipment = wire["options"]["equipment"].as_array().unwrap();
     assert!(equipment.iter().any(|c| c["id"] == "example-spyglass"));
     assert!(equipment.iter().all(|c| c["effect"]["type"].is_string()));
@@ -470,4 +533,239 @@ async fn reconnecting_to_a_wire_coop_game_restores_the_view() {
     let after = recv_type(&mut again, "state").await;
     assert_eq!(after["view"], before["view"]);
     assert_eq!(after["legal"], before["legal"]);
+}
+
+/// Plays a whole game of `seats` seats with one human (seat 0) and bots over a
+/// real WebSocket and checks every message the human gets. Returns the last
+/// `state`, the `game_over` message and every `state` seen.
+async fn play_against_bots(seats: usize, seed: u64) -> (Value, Value, Vec<Value>) {
+    let (state, addr) = spawn_server(Duration::ZERO).await;
+    let bots: Vec<usize> = (1..seats).collect();
+    let code = create_room(
+        &state,
+        json!({"game": "wire-coop", "seats": seats, "bots": bots, "config": {
+            "mission": "example-basic", "equipment": ["example-spyglass"], "seed": seed}}),
+    )
+    .await;
+    let mut ws = join(addr, &code, "Tester").await;
+    send(&mut ws, json!({"type": "start"})).await;
+    let room = state.room(&code).unwrap();
+
+    let mut my_moves = 0;
+    let mut acted_at = None;
+    let mut last = Value::Null;
+    let mut seen = Vec::new();
+    let over = loop {
+        let m = recv(&mut ws).await;
+        match m["type"].as_str().unwrap() {
+            "state" => {
+                {
+                    let room = lock(&room);
+                    // With no bot delay every bot moves inside the call that
+                    // needs it, so the deal can be compared whenever the log
+                    // has not moved on since this message.
+                    if room.wire_game().unwrap().log.len() == m["view"]["log_len"] {
+                        assert_no_leak(&m, 0, &room);
+                    }
+                }
+                let step = m["step"].as_u64().unwrap();
+                if m["waiting"] == json!([0]) && acted_at != Some(step) {
+                    acted_at = Some(step);
+                    my_moves += 1;
+                    send(
+                        &mut ws,
+                        json!({"type": "act", "move": choose(&m, my_moves)}),
+                    )
+                    .await;
+                }
+                seen.push(m.clone());
+                last = m;
+            }
+            "game_over" => break m,
+            "room" => {}
+            other => panic!("unexpected message {other}: {m}"),
+        }
+        assert!(my_moves < 400, "the game ends");
+    };
+    assert!(my_moves >= 2, "the human moved ({my_moves})");
+    assert!(over["outcome"]["result"].is_string());
+    assert_eq!(over["scores"].as_array().unwrap().len(), seats);
+    assert_eq!(
+        lock(&room).info().status,
+        server::protocol::RoomStatus::Over
+    );
+    (last, over, seen)
+}
+
+/// The setup marks come first, one per seat in seat order; then the game runs.
+fn assert_marks_in_seat_order(last: &Value, seats: usize) {
+    let log = last["view"]["log"].as_array().unwrap();
+    let marks: Vec<u64> = log
+        .iter()
+        .filter(|e| e["type"] == "mark")
+        .map(|e| e["actor"].as_u64().unwrap())
+        .collect();
+    assert_eq!(marks, (0..seats as u64).collect::<Vec<_>>());
+    let first_other = log.iter().position(|e| e["type"] != "mark");
+    assert!(
+        first_other.is_none_or(|i| i == seats),
+        "no action before the last mark"
+    );
+    assert_eq!(last["view"]["marking"], false);
+    assert_eq!(last["view"]["marked"], json!(vec![true; seats]));
+}
+
+#[tokio::test]
+async fn a_two_player_room_with_a_bot_plays_to_the_end() {
+    let (last, _over, seen) = play_against_bots(2, 12).await;
+    // Four stands: seat 0 holds 0 and 2, seat 1 holds 1 and 3.
+    assert_eq!(last["view"]["owners"], json!([0, 1, 0, 1]));
+    assert_eq!(last["view"]["stands"].as_array().unwrap().len(), 4);
+    assert_marks_in_seat_order(&last, 2);
+    // The helper card offers its double detector to the human at some point.
+    assert!(seen.iter().any(|m| m["legal"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["kind"] == "double_detector")));
+    // The first state shows the marking phase to the captain.
+    let first = &seen[0];
+    assert_eq!(first["view"]["marking"], true);
+    assert_eq!(first["view"]["active"], 0);
+    assert_eq!(first["waiting"], json!([0]));
+    assert_eq!(first["view"]["marked"], json!([false, false]));
+    assert!(first["legal"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["kind"] == "mark"));
+}
+
+#[tokio::test]
+async fn a_three_player_room_with_bots_plays_to_the_end() {
+    let (last, _over, seen) = play_against_bots(3, 31).await;
+    // Four stands: the captain holds stands 0 and 3.
+    assert_eq!(last["view"]["owners"], json!([0, 1, 2, 0]));
+    assert_eq!(last["view"]["stands"].as_array().unwrap().len(), 4);
+    assert_marks_in_seat_order(&last, 3);
+    // Both stands of the captain are fully visible to the captain.
+    let stands = last["view"]["stands"].as_array().unwrap();
+    for st in [0, 3] {
+        assert!(stands[st]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["wire"].is_string()));
+    }
+    assert!(seen
+        .iter()
+        .all(|m| m["view"]["owners"] == json!([0, 1, 2, 0])));
+}
+
+#[tokio::test]
+async fn setup_marks_respect_the_token_pool() {
+    use engine::Game;
+    // Find a deal where all three seats hold a wire of one value (the pool
+    // has two tokens per value): the third seat cannot mark that value.
+    type Spots = std::collections::BTreeMap<u32, (usize, usize)>;
+    let config = wire_coop::Config::builtin_mission("example-basic").unwrap();
+    let mut found = None;
+    for seed in 0..500u64 {
+        let game = wire_coop::WireCoop::new_game(&config, 3, seed).unwrap();
+        if !game.marking || game.active != 0 {
+            continue;
+        }
+        let mut spots: Vec<Spots> = vec![Spots::new(); 3];
+        for (st, row) in game.stands.iter().enumerate() {
+            for (i, slot) in row.iter().enumerate() {
+                if let Some(v) = game.wires[slot.wire].value {
+                    spots[game.owners[st]].entry(v).or_insert((st, i));
+                }
+            }
+        }
+        if let Some(v) = spots[0]
+            .keys()
+            .find(|v| spots[1].contains_key(v) && spots[2].contains_key(v))
+        {
+            found = Some((seed, *v, spots[0][v], spots[1][v], spots[2][v]));
+            break;
+        }
+    }
+    let (seed, value, s0, s1, s2) = found.expect("a suitable deal");
+    let key = format!("number:{value}");
+
+    let (state, addr) = spawn_server(Duration::ZERO).await;
+    let code = create_room(
+        &state,
+        json!({"game": "wire-coop", "seats": 3, "config": {
+            "mission": "example-basic", "seed": seed}}),
+    )
+    .await;
+    let mut a = join(addr, &code, "Ala").await;
+    let mut b = join(addr, &code, "Bartek").await;
+    let mut c = join(addr, &code, "Celina").await;
+    send(&mut a, json!({"type": "start"})).await;
+    let place = |(stand, slot): (usize, usize)| json!({"stand": stand, "slot": slot});
+    let mark =
+        |s: (usize, usize)| json!({"type": "act", "move": {"kind": "mark", "own": place(s)}});
+
+    let sa = recv_type(&mut a, "state").await;
+    assert_eq!(sa["view"]["marking"], true);
+    assert_eq!(sa["view"]["tokens_left"][&key], 2);
+    assert!(sa["legal"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"kind": "mark", "own": place(s0)})));
+    // Only the active seat may mark.
+    send(&mut b, mark(s1)).await;
+    assert_eq!(recv_type(&mut b, "error").await["code"], "not_your_turn");
+    send(&mut a, mark(s0)).await;
+
+    let sb = recv_type(&mut b, "state").await;
+    assert_eq!(sb["view"]["active"], 1);
+    assert_eq!(sb["view"]["marked"], json!([true, false, false]));
+    assert_eq!(sb["view"]["tokens_left"][&key], 1);
+    // The marked wire is public: seat 1 sees the value on seat 0's stand.
+    assert_eq!(sb["view"]["stands"][s0.0][s0.1]["state"], "marked");
+    assert_eq!(sb["view"]["stands"][s0.0][s0.1]["wire"], key);
+    send(&mut b, mark(s1)).await;
+
+    let sc = loop {
+        let m = recv_type(&mut c, "state").await;
+        if m["step"] == 2 {
+            break m;
+        }
+    };
+    assert_eq!(sc["view"]["active"], 2);
+    assert_eq!(sc["view"]["marked"], json!([true, true, false]));
+    assert_eq!(sc["view"]["tokens_left"][&key], 0);
+    // The pool of the value is empty: no legal mark names it, and sending
+    // one anyway is refused.
+    let legal = sc["legal"].as_array().unwrap();
+    assert!(!legal.is_empty());
+    assert!(!legal.contains(&json!({"kind": "mark", "own": place(s2)})));
+    for m in legal {
+        assert_eq!(m["kind"], "mark");
+        let at = &m["own"];
+        let shown = &sc["view"]["stands"][at["stand"].as_u64().unwrap() as usize]
+            [at["slot"].as_u64().unwrap() as usize];
+        assert_ne!(shown["wire"], key, "{m}");
+        assert_eq!(shown["state"], "hidden");
+    }
+    send(&mut c, mark(s2)).await;
+    assert_eq!(recv_type(&mut c, "error").await["code"], "illegal_move");
+    // A mark of another value works and ends the setup.
+    send(&mut c, json!({"type": "act", "move": legal[0].clone()})).await;
+    let after = loop {
+        let m = recv_type(&mut a, "state").await;
+        if m["step"] == 3 {
+            break m;
+        }
+    };
+    assert_eq!(after["view"]["marking"], false);
+    assert_eq!(after["view"]["marked"], json!([true, true, true]));
+    assert_eq!(after["view"]["tokens_left"][&key], 0);
+    let room = state.room(&code).unwrap();
+    let room = lock(&room);
+    assert_no_leak(&after, 0, &room);
 }
