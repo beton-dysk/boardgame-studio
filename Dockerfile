@@ -22,9 +22,10 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/engine/Cargo.toml crates/engine/
 COPY crates/civ-draft/Cargo.toml crates/civ-draft/
+COPY crates/wire-coop/Cargo.toml crates/wire-coop/
 COPY crates/server/Cargo.toml crates/server/
-RUN mkdir -p crates/engine/src crates/civ-draft/src crates/server/src \
- && touch crates/engine/src/lib.rs crates/civ-draft/src/lib.rs crates/server/src/lib.rs \
+RUN mkdir -p crates/engine/src crates/civ-draft/src crates/wire-coop/src crates/server/src \
+ && touch crates/engine/src/lib.rs crates/civ-draft/src/lib.rs crates/wire-coop/src/lib.rs crates/server/src/lib.rs \
  && echo 'fn main() {}' > crates/server/src/main.rs \
  && cargo build --release --locked -p server \
  && rm -rf crates
