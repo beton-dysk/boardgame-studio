@@ -1,6 +1,6 @@
 // REST and WebSocket client of the boardgame-server (docs/protocol.md).
 
-import type { ClientMsg, RoomInfo, ServerMsg, Sides } from './types';
+import type { ClientMsg, GameInfo, RoomInfo, ServerMsg, Sides, WireConfig } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -18,11 +18,18 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export function createRoom(seats: number, bots: number[], sides: Sides): Promise<RoomInfo> {
-  return api('/api/rooms', {
-    method: 'POST',
-    body: JSON.stringify({ ruleset: 'civ-draft', seats, bots, sides }),
-  });
+export type CreateRoomReq =
+  | { game: 'civ-draft'; seats: number; bots: number[]; sides: Sides }
+  | { game: 'wire-coop'; seats: number; bots: number[]; config: WireConfig };
+
+export function createRoom(req: CreateRoomReq): Promise<RoomInfo> {
+  return api('/api/rooms', { method: 'POST', body: JSON.stringify(req) });
+}
+
+/** The games a room can be created for, with their options. */
+export async function listGames(): Promise<GameInfo[]> {
+  const body = await api<{ games: GameInfo[] }>('/api/games');
+  return body.games;
 }
 
 export function getRoom(code: string): Promise<RoomInfo> {

@@ -1,6 +1,8 @@
 # Game server protocol
 
-The game server (`crates/server`) keeps rooms in memory and is authoritative: clients send moves, the server checks them against the rules, and every seat receives **only its own view** of the game. It sends cards, wonders and resources as numeric ids, never names. The client joins ids to names, icons and art through the theme layer (see `crates/civ-draft/README.md` for the id tables).
+The game server (`crates/server`) keeps rooms in memory and is authoritative: clients send moves, the server checks them against the rules, and every seat receives **only its own view** of the game. A room plays one game, chosen when it is created (see [`GET /api/games`](#get-apigames)). The server sends ids and keys, never display names: `civ-draft` uses numeric card, wonder and resource ids (the client joins them to names, icons and art through the theme layer, see `crates/civ-draft/README.md` for the id tables), `wire-coop` uses wire keys and equipment ids.
+
+The lobby, seats, tokens, `join`, `start`, `joined`, `room` and `error` are the same for every game. `state`, the `act` moves and `game_over` depend on the game: see [`civ-draft`](#civ-draft) and [`wire-coop`](#wire-coop). Clients written for `civ-draft` keep working unchanged: it is the default game and its messages did not change. The only additions to the shared messages are the new `game` and `config` fields of the room info.
 
 - REST endpoints under `/api` (JSON).
 - One WebSocket at `/api/ws` per client. Every frame is one JSON text message with a `type` field.
@@ -12,22 +14,67 @@ The game server (`crates/server`) keeps rooms in memory and is authoritative: cl
 
 `200 {"status": "ok"}`
 
+### `GET /api/games`
+
+Lists the games a room can be created for, with their display names (Polish, for the UI), seat ranges and options.
+
+```json
+{
+  "games": [
+    {
+      "id": "civ-draft",
+      "name": "9 Twarzy Grupy",
+      "players": {"min": 3, "max": 7},
+      "options": {"sides": ["A", "B", "random"]}
+    },
+    {
+      "id": "wire-coop",
+      "name": "Kable",
+      "players": {"min": 2, "max": 5},
+      "options": {
+        "default_mission": "example-basic",
+        "missions": [
+          {"id": "example-basic", "description": "Example mission written for tests and docs: numbered wires only.",
+           "players": {"min": 2, "max": 5}},
+          {"id": "example-hazard", "description": "Example mission: two hazard wires hide in the rows; revealing one loses at once.",
+           "players": {"min": 3, "max": 5}}
+        ],
+        "equipment": [
+          {"id": "example-spyglass", "description": "Example card: the active player secretly looks at one face-down wire of another player.",
+           "uses": 2, "effect": {"type": "peek"}},
+          {"id": "example-parity-probe", "description": "Example card: the table learns whether one face-down wire of another player is odd or even.",
+           "uses": 2, "effect": {"type": "reveal_parity", "modulus": 2}}
+        ]
+      }
+    }
+  ]
+}
+```
+
+(The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated.
+
 ### `POST /api/rooms`
 
 Creates a room in the lobby.
 
 ```json
-{"ruleset": "civ-draft", "seats": 4, "bots": [2, 3], "sides": "random"}
+{"game": "civ-draft", "seats": 4, "bots": [2, 3], "sides": "random"}
+```
+
+```json
+{"game": "wire-coop", "seats": 4, "bots": [2, 3],
+ "config": {"mission": "example-hazard", "equipment": ["example-spyglass"], "seed": 7}}
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `ruleset` | `"civ-draft"` | The only ruleset for now. |
-| `seats` | required | Number of seats, 3-7. |
-| `bots` | `[]` | Seat indices played by the heuristic bot. At least one seat must stay human. |
-| `sides` | `"random"` | Wonder board sides: `"A"`, `"B"` or `"random"` (per seat). |
+| `game` | `"civ-draft"` | Game id: `"civ-draft"` or `"wire-coop"`. `ruleset` is the older name of this field and is still accepted (when both are sent they must agree). |
+| `seats` | required | Number of seats: 3-7 for `civ-draft`; the `players` range of the mission for `wire-coop`. |
+| `bots` | `[]` | Seat indices played by bots (the heuristic bot for `civ-draft`, the deduction bot for `wire-coop`). At least one seat must stay human. |
+| `sides` | `"random"` | `civ-draft` only: wonder board sides `"A"`, `"B"` or `"random"` (per seat). Refused for other games. |
+| `config` | none | `wire-coop` only (refused for `civ-draft`): `mission` (a mission id from `GET /api/games`, default `default_mission`), `equipment` (card ids, each at most once, default none) and `seed` (an unsigned integer that fixes the deal, default random). The seed is never sent to clients. Whoever knows it can work out every row, so use it for tests and puzzles only. |
 
-Unknown fields are rejected. The response is `201` with the [room info](#room-info). Errors: `400` (`bad_request`), `503` (`too_many_rooms`).
+Unknown fields are rejected, also inside `config`. The response is `201` with the [room info](#room-info). Errors: `400` (`bad_request`: unknown game, mission or card, seats out of range, bad bots, settings of another game), `503` (`too_many_rooms`).
 
 ### `GET /api/rooms/{code}`
 
@@ -38,6 +85,7 @@ Returns `200` with the [room info](#room-info), or `404` (`room_not_found`). Cod
 ```json
 {
   "room": "J9MVB",
+  "game": "civ-draft",
   "ruleset": "civ-draft",
   "sides": "random",
   "status": "lobby",
@@ -50,6 +98,9 @@ Returns `200` with the [room info](#room-info), or `404` (`room_not_found`). Cod
 }
 ```
 
+- `game`: the game id. `ruleset` repeats it for older clients.
+- `sides`: `civ-draft` rooms only, absent for other games.
+- `config`: public game settings, `wire-coop` rooms only: `{"mission": "example-hazard", "equipment": ["example-spyglass"]}`. It never holds the seed.
 - `status`: `"lobby"`, `"playing"` or `"over"`.
 - `host`: the seat allowed to start the game: the first human who joined. It is `null` until someone joins.
 - `taken`: a human claimed the seat (always `true` for bots).
@@ -67,7 +118,7 @@ Errors use the same body as the WebSocket [`error`](#error) message: `{"type": "
 2. Each player opens `/api/ws` and sends `join` with the room code. The server answers `joined` with the seat and a **seat token**. The client keeps the token, e.g. in `localStorage` under the room code.
 3. After a reload or a dropped connection, the client sends `join` again with the token and gets the same seat back. The server then sends the current `state` right away. If the seat is opened in a second window, the older connection gets `error` `replaced` and can no longer act.
 4. The host sends `start`. Human seats nobody claimed are played by bots.
-5. In every step each acting seat sends `act`. When every acting human and bot has chosen, the step resolves. Bots choose at once. Each connected seat then gets a fresh `state`.
+5. Each acting seat sends `act`. What a step is depends on the game. In `civ-draft` all seats choose at the same time and the step resolves once every acting human and bot has chosen (bots choose at once). In `wire-coop` the seats take turns, one action per `act`, and bots move one at a time after a short pause. Each connected seat then gets a fresh `state`.
 6. When the game ends, every seat gets a final `state` and `game_over`.
 
 The server pings the socket every 25 s. Rooms are removed after `ROOM_IDLE_HOURS` (default 6) without any activity. Messages larger than 16 KiB are refused.
@@ -99,9 +150,9 @@ Only the host may start, or any seated human while the host is disconnected.
 {"type": "act", "move": {"kind": "build", "card": 12, "pay": "trade", "left": 0, "right": 2}}
 ```
 
-`move` is one of the [`legal`](#moves) moves of the last `state`. The `coins` field may be left out. A seat may send `act` again to change its choice until the step resolves.
+`move` is one of the `legal` moves of the last `state`. Its shape depends on the game: [`civ-draft` moves](#moves), [`wire-coop` moves](#moves-1). Extra fields such as `coins` may be left out. A `move` of the wrong shape is `bad_request`, a well-formed move the rules refuse is `illegal_move`. In `civ-draft` a seat may send `act` again to change its choice until the step resolves; in `wire-coop` every accepted `act` is final.
 
-### Server → client
+### Server → client (shared)
 
 #### `joined`
 
@@ -114,6 +165,8 @@ The token is the only secret of a seat. Store it and never show it to other play
 #### `room`
 
 The [room info](#room-info) with `"type": "room"`. Sent to every connected seat when someone joins, connects, disconnects or the game starts.
+
+### `civ-draft`
 
 #### `state`
 
@@ -205,6 +258,170 @@ The server lists only the cheapest payment combinations: no listed option pays a
 
 `scores` holds one breakdown per seat, indexed by seat (shortened here). `winners` lists the seats with the highest total. Ties are not broken.
 
+### `wire-coop`
+
+Polish UI name: **Kable**. A cooperative deduction game for 2-5 players (the mission sets the range). Everybody holds a row of face-down wires sorted by their sort position, so a wire's place in the row says something about its value. On a turn the active seat takes any number of **free actions** (use equipment, announce a wire) and then one **main action** that ends the turn:
+
+- **guess**: point at an uncut wire of another seat and name a wire type you hold uncut. If the wire is that type, both wires are cut. If not, the shared failure counter advances and the pointed-at wire gets a public info token (unless the mission uses hidden tokens). Revealing a game-ending wire (hazard) loses at once,
+- **solo cut**: cut every remaining copy of a wire type that you hold all by yourself,
+- **double guess** (equipment): a guess that names two wire types.
+
+The team wins when every wire that must be cut is cut. It loses when the failure counter reaches the limit, a hazard wire is revealed, the mission's turn limit runs out, or nobody can act any more. All seats win or lose together.
+
+Turns are strictly sequential: only the active seat may `act`; everybody else gets `not_your_turn`. The first active seat is random. The server never sends another seat's face-down wire (see [What a seat may know](#what-a-seat-may-know)).
+
+**Keys.** A wire type is named by its key: `number:5` for a numbered wire, `hazard:6.5` or `neutral:6.25` for a special wire (kind, colon, sort position). Equipment cards are named by their id. The table of wire types in play is in `view.wires`, sorted by sort position. **Rows are sorted the same way**, so slot `i` of a row is the `i`-th smallest wire of that seat (cut wires stay in place). A slot index is a position in the row at the time of the message: `swap_wires` sorts two rows again.
+
+**Bots.** Bot seats play the deduction bot. Each bot action (a free action or the main action) is sent on its own, after a pause of `BOT_DELAY_MS` (default 1200 ms), as a new `state` with new `log` entries, so a bot turn with free actions arrives as several states. While a bot is active, `waiting` holds its seat and nobody can act. Unclaimed human seats become bots at `start`.
+
+#### `state`
+
+Sent after every applied action (human or bot), at the start, and when a seat (re)joins a running game.
+
+```json
+{
+  "type": "state",
+  "step": 7,
+  "view": {
+    "player": 0,
+    "mission": "example-basic",
+    "turn": 3,
+    "active": 1,
+    "failures": 1,
+    "failure_limit": 3,
+    "outcome": null,
+    "toggles": {"solo_cut": true, "public_claims": true},
+    "rules": {"hidden_tokens": false, "sequence": [], "turn_limit": null, "communication": false},
+    "wires": [
+      {"key": "number:1", "kind": "number", "value": 1, "copies": 4, "nameable": true, "ends_game_on_cut": false}
+    ],
+    "equipment": [
+      {"id": "example-spyglass", "description": "Example card: the active player secretly looks at one face-down wire of another player.",
+       "uses": 2, "uses_left": 1, "effect": {"type": "peek"}}
+    ],
+    "announced": [false, false, false],
+    "rows": [
+      [{"state": "hidden", "wire": "number:2"}, {"state": "cut", "wire": "number:5"}, {"state": "marked", "wire": "number:9"}],
+      [{"state": "hidden", "wire": null}, {"state": "marked", "wire": "number:6"}, {"state": "cut", "wire": "number:11"}],
+      [{"state": "hidden", "wire": "number:4"}, {"state": "hidden", "wire": null}, {"state": "cut", "wire": "number:8"}]
+    ],
+    "log": [
+      {"n": 5, "type": "guess", "actor": 0, "target": 1, "slot": 1, "wire": "number:5", "hit": false},
+      {"n": 6, "type": "peek", "actor": 2, "equipment": "example-spyglass", "target": 0, "slot": 2}
+    ],
+    "log_len": 7
+  },
+  "legal": [],
+  "waiting": [1],
+  "chosen": null
+}
+```
+
+(Shortened: a real `wires`, `rows` and `legal` are complete. Here seat 1 is active, so the receiving seat 0 has no legal moves.) The envelope matches `civ-draft`: `step`, `view`, `legal`, `waiting`, `chosen`. When the receiving seat is the active one, `legal` lists its [moves](#moves-1):
+
+```json
+"legal": [
+  {"kind": "guess", "target": 1, "slot": 0, "wire": "number:2"},
+  {"kind": "guess", "target": 1, "slot": 0, "wire": "number:9"},
+  {"kind": "solo_cut", "wire": "number:2"},
+  {"kind": "peek", "equipment": "example-spyglass", "target": 1, "slot": 0}
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `step` | Number of applied actions so far (free actions included). A higher value means the table changed. |
+| `legal` | The receiving seat's legal [moves](#moves-1); empty unless the seat is the active one. |
+| `waiting` | `[active seat]` while the game runs (a bot or a human), `[]` when it is over. |
+| `chosen` | Always `null`: there are no simultaneous choices. |
+
+`view` fields:
+
+| Field | Meaning |
+|---|---|
+| `player` | The receiving seat. |
+| `mission` | Mission id. |
+| `turn` | Main actions taken so far. |
+| `active` | The seat to act, `null` when the game is over. |
+| `failures`, `failure_limit` | The shared failure counter and the loss threshold. |
+| `outcome` | `null` while the game runs, then `{"result": "won"}` or `{"result": "lost", "cause": <cause>}` with cause `failure_limit`, `hazard`, `turn_limit` or `stalemate`. |
+| `toggles` | `solo_cut` (solo cuts allowed) and `public_claims` (the wire named in a wrong guess is public, so it appears in the log). |
+| `rules` | `hidden_tokens` (a wrong guess leaves no info token), `sequence` (ordered groups of wire keys: a type can only be named once every wire of the earlier groups is cut), `turn_limit` (main actions after which an unwon game is lost, or `null`), `communication` (every seat may announce one wire once). |
+| `wires` | The wire types in play, sorted by sort position: `key`, `kind`, `value` (the number, or `null` for special wires), `copies` in play, `nameable` (can be named in a guess), `ends_game_on_cut` (a hazard). Public. |
+| `equipment` | The team's cards: `id`, `description`, `uses`, `uses_left` and the `effect` (`peek`, `reveal_parity` with `modulus`, `compare` with `or_equal`, `double_guess`, `absorb_failure`, `swap_wires`). |
+| `announced` | Per seat: has announced a wire already. |
+| `rows` | One row per seat, in seat order, each wire `{"state", "wire"}`; see below. |
+| `log` | The newest public events, at most 40, oldest first; see below. |
+| `log_len` | Events in the whole log. Every entry has its position `n`, so a client can skip entries it already has. |
+
+#### What a seat may know
+
+Each wire in `rows` has a `state`:
+
+- `hidden`: face down. `wire` is its key **only in the receiving seat's own row**, or for another seat's wire that the receiving seat has peeked at (the `peek` equipment). Otherwise `wire` is `null`.
+- `marked`: face down with a public info token (after a wrong guess, a `face_up_start` setup or an announcement). The wire is known to everybody, `wire` is its key.
+- `cut`: cut and revealed, `wire` is its key.
+
+Everything else is public: the failure counter, the equipment and its uses, whose turn it is, and the `log`. A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `rows`. At the end of the game nothing more is revealed.
+
+#### Log events
+
+Every entry has `n` (its position in the log) and `type`. Wires are keys, equipment is an id, `actor` and `target` are seats.
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `guess` | `actor`, `target`, `slot`, `wire`, `hit` | A guess. `wire` is the named type: always set on a hit, set on a miss only when `public_claims` is on, else `null`. |
+| `solo_cut` | `actor`, `wire`, `count` | A solo cut of `count` wires. |
+| `double_guess` | `actor`, `target`, `slot`, `wires`, `hit`, `cut` | `wires`: the two named keys (on a hit, or when `public_claims` is on), else `null`. `cut`: the type that was cut on a hit. |
+| `announce` | `actor`, `slot`, `wire` | The actor revealed one of their own wires. |
+| `parity` | `actor`, `equipment`, `target`, `slot`, `modulus`, `residue` | `reveal_parity`: the number modulo `modulus` (`null` for a wire without a number). |
+| `compare` | `actor`, `equipment`, `a`, `b`, `or_equal`, `holds` | `compare`: does wire `a` sort below (or, with `or_equal`, equal to) wire `b`? `a` and `b` are `{"seat", "slot"}`. |
+| `peek` | `actor`, `equipment`, `target`, `slot` | A secret look. No value. |
+| `swap` | `actor`, `equipment`, `a`, `b` | `swap_wires`: two wires swapped blindly. Slots are as they were before the rows were sorted again. |
+| `absorb` | `equipment` | `absorb_failure` cancelled a failure. |
+
+#### Moves
+
+A move is a flat object with a `kind`. `legal` holds every move the seat may make now, and `act` accepts exactly those (equipment moves also need uses left).
+
+| `kind` | Fields | Type | Meaning |
+|---|---|---|---|
+| `guess` | `target`, `slot`, `wire` | main | Point at `slot` of seat `target` (another seat, an uncut wire) and name `wire`, a type you hold uncut and may name now. |
+| `solo_cut` | `wire` | main | Cut all remaining copies of `wire`; you hold all of them. |
+| `double_guess` | `equipment`, `target`, `slot`, `wire`, `other` | main | Like `guess`, naming two different types you hold; a hit if the wire is either. |
+| `announce` | `slot` | free | Place a public info token on your own face-down wire (mission rule `communication`, once per game). |
+| `reveal_parity` | `equipment`, `target`, `slot` | free | Everybody learns the number modulo `modulus` of a face-down wire of another seat. |
+| `compare` | `equipment`, `a`, `b` | free | Everybody learns whether face-down wire `a` sorts below `b`. `a` and `b` are `{"seat", "slot"}`; at least one is another seat's. |
+| `swap_wires` | `equipment`, `a`, `b` | free | Two face-down wires of two different seats swap places. |
+| `peek` | `equipment`, `target`, `slot` | free | You secretly see a face-down wire of another seat. |
+
+`equipment` is a card id. A **free** action keeps the seat active (the next `state` has the same `active` and a higher `step`); a **main** action passes the turn to the next seat that can act.
+
+```json
+{"type": "act", "move": {"kind": "peek", "equipment": "example-spyglass", "target": 1, "slot": 2}}
+{"type": "act", "move": {"kind": "guess", "target": 1, "slot": 2, "wire": "number:7"}}
+{"type": "act", "move": {"kind": "solo_cut", "wire": "number:3"}}
+{"type": "act", "move": {"kind": "double_guess", "equipment": "example-twin-guess", "target": 2, "slot": 0, "wire": "number:3", "other": "number:5"}}
+```
+
+Errors: `not_your_turn` when another seat is active (also while a bot is), `illegal_move` for a well-formed move the rules refuse (wrong target, wire not held, no uses left), `bad_request` for an unknown `kind`, wire key or equipment id.
+
+#### `game_over`
+
+```json
+{
+  "type": "game_over",
+  "outcome": {"result": "lost", "cause": "failure_limit"},
+  "won": false,
+  "scores": [0, 0, 0],
+  "winners": []
+}
+```
+
+`scores` has 1 per seat when the team won and 0 when it lost. `winners` lists every seat on a win and is empty on a loss. It follows the final `state` (and is sent again after a reconnect).
+
+### Errors (all games)
+
 #### `error`
 
 ```json
@@ -213,7 +430,7 @@ The server lists only the cheapest payment combinations: no listed option pays a
 
 | Code | When |
 |---|---|
-| `bad_request` | Invalid JSON, unknown message type or invalid room settings. |
+| `bad_request` | Invalid JSON, unknown message type, a `move` of the wrong shape (unknown `kind`, wire key or equipment id) or invalid room settings. |
 | `not_found` | Unknown `/api` path. |
 | `room_not_found` | No room with this code (it may have expired). |
 | `room_full` | No free human seat. |
@@ -235,3 +452,4 @@ The server lists only the cheapest payment combinations: no listed option pays a
 | `STATIC_DIR` | `web/dist` (`/app/web/dist` in the image) | Built web client, served when it has an `index.html`. |
 | `ROOM_IDLE_HOURS` | `6` | Idle rooms are removed after this time. |
 | `MAX_ROOMS` | `500` | Most rooms at the same time. |
+| `BOT_DELAY_MS` | `1200` | Pause before each bot move in `wire-coop` rooms, so humans can follow. `0` plays bots at once. |

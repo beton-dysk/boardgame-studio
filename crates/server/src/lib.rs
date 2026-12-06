@@ -1,10 +1,13 @@
-//! Game server: in-memory rooms, JSON over one WebSocket (`/api/ws`), small
-//! REST endpoints under `/api`, heuristic bots, and the static web client.
+//! Game server: in-memory rooms of several games, JSON over one WebSocket
+//! (`/api/ws`), small REST endpoints under `/api`, bots, and the static web
+//! client.
 //!
 //! The server is authoritative: clients send moves, the server checks them
 //! against the rules, resolves simultaneous steps once every acting seat has
-//! chosen, and sends each seat only its own view. See `docs/protocol.md`.
+//! chosen, and sends each seat only its own view. Games plug in through the
+//! adapters of [`games`]. See `docs/protocol.md`.
 
+pub mod games;
 pub mod protocol;
 pub mod room;
 mod ws;
@@ -16,7 +19,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use protocol::{CreateRoom, ErrorCode, RoomInfo};
 use rand::Rng as _;
-use room::{Room, RoomError};
+use room::{Room, RoomEnv, RoomError};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +47,9 @@ pub struct Settings {
     pub max_rooms: usize,
     /// Directory of the built web client; served when it has `index.html`.
     pub static_dir: Option<PathBuf>,
+    /// Pause before each bot move in games with step-by-step bots
+    /// (`wire-coop`), so humans can follow. Zero plays them at once.
+    pub bot_delay: Duration,
 }
 
 impl Default for Settings {
@@ -52,6 +58,7 @@ impl Default for Settings {
             room_idle: Duration::from_secs(6 * 3600),
             max_rooms: 500,
             static_dir: None,
+            bot_delay: Duration::from_millis(1200),
         }
     }
 }
@@ -85,7 +92,7 @@ impl AppState {
 
     /// Creates a room in the lobby with a fresh code and a random seed.
     pub fn create_room(&self, req: &CreateRoom) -> Result<RoomInfo, RoomError> {
-        room::validate(req)?;
+        let config = room::validate(req)?;
         let mut rooms = lock(&self.0.rooms);
         if rooms.len() >= self.0.settings.max_rooms {
             return Err(RoomError::new(
@@ -102,9 +109,17 @@ impl AppState {
                 break code;
             }
         };
-        let room = Room::new(code.clone(), req, rng.random());
-        let info = room.info();
-        rooms.insert(code, Arc::new(Mutex::new(room)));
+        let seed = rng.random();
+        let bot_delay = self.0.settings.bot_delay;
+        let room = Arc::new_cyclic(|me| {
+            let env = RoomEnv {
+                bot_delay,
+                me: me.clone(),
+            };
+            Mutex::new(Room::new(code.clone(), req, config, seed, env))
+        });
+        let info = lock(&room).info();
+        rooms.insert(code, room);
         Ok(info)
     }
 
@@ -160,6 +175,10 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
+async fn games() -> Json<serde_json::Value> {
+    Json(games::list())
+}
+
 async fn create_room(
     State(state): State<AppState>,
     body: Result<Json<CreateRoom>, axum::extract::rejection::JsonRejection>,
@@ -194,6 +213,7 @@ async fn api_not_found() -> Response {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/games", get(games))
         .route("/rooms", post(create_room))
         .route("/rooms/{code}", get(room_info))
         .route("/ws", get(ws_upgrade))

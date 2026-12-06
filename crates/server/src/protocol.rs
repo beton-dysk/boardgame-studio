@@ -6,8 +6,8 @@ use civ_draft::{Action, CivDraft, Payment, ScoreBreakdown, View};
 use engine::PlayerId;
 use serde::{Deserialize, Serialize};
 
-/// The only ruleset for now.
-pub const RULESET_CIV_DRAFT: &str = "civ-draft";
+/// Game id of `civ-draft` (the default game of a room).
+pub const RULESET_CIV_DRAFT: &str = crate::games::CIV_DRAFT;
 
 /// How a build is paid, in a [`Move`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,23 +154,27 @@ impl From<Sides> for civ_draft::SidePolicy {
     }
 }
 
-fn default_ruleset() -> String {
-    RULESET_CIV_DRAFT.to_string()
-}
-
 /// `POST /api/rooms` body.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRoom {
-    #[serde(default = "default_ruleset")]
-    pub ruleset: String,
-    /// Number of seats, 3-7.
+    /// Game id: `civ-draft` (default) or `wire-coop`.
+    #[serde(default)]
+    pub game: Option<String>,
+    /// Older name of `game`; accepted for existing clients.
+    #[serde(default)]
+    pub ruleset: Option<String>,
+    /// Number of seats; the range depends on the game (and mission).
     pub seats: usize,
     /// Seat indices played by bots.
     #[serde(default)]
     pub bots: Vec<usize>,
+    /// Wonder board sides (`civ-draft` only).
     #[serde(default)]
-    pub sides: Sides,
+    pub sides: Option<Sides>,
+    /// Game settings (`wire-coop`: `mission`, `equipment`, `seed`).
+    #[serde(default)]
+    pub config: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -203,8 +207,15 @@ pub struct SeatInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RoomInfo {
     pub room: String,
+    /// Game id. `ruleset` repeats it for older clients.
+    pub game: String,
     pub ruleset: String,
-    pub sides: Sides,
+    /// Wonder board sides (`civ-draft` rooms only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Sides>,
+    /// Public game settings (`wire-coop` rooms: mission and equipment ids).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<serde_json::Value>,
     pub status: RoomStatus,
     /// Seat allowed to start the game.
     pub host: Option<usize>,
@@ -224,8 +235,9 @@ pub enum ClientMsg {
     },
     Start,
     Act {
+        /// The move; its shape depends on the game of the room.
         #[serde(rename = "move")]
-        mv: Move,
+        mv: serde_json::Value,
     },
 }
 
@@ -340,12 +352,9 @@ mod tests {
         assert_eq!(
             m,
             ClientMsg::Act {
-                mv: Move::Build {
-                    card: 12,
-                    pay: Pay::Trade,
-                    left: 0,
-                    right: 2
-                }
+                mv: serde_json::json!({
+                    "kind": "build", "card": 12, "pay": "trade", "left": 0, "right": 2
+                })
             }
         );
         let m: ClientMsg = serde_json::from_str(r#"{"type":"join","room":"abcde"}"#).unwrap();

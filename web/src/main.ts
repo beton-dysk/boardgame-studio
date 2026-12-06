@@ -1,38 +1,96 @@
-// boardgame-studio web client: lobby, table and scores of civ-draft games.
-// Routes: `/` (create or join a room) and `/r/<code>` (the room).
+// boardgame-studio web client: one tab per game (civ-draft, wire-coop), each
+// with a lobby, a table and an end screen.
+// Routes: `/` (the lobby of the last used tab), `/g/<game>` (the lobby of one
+// game) and `/r/<code>` (a room; the room says which game it plays).
 
 import './style.css';
+import './wire.css';
 import { forge, type Forge } from './cardforge';
 import { h } from './dom';
-import { ApiError, createRoom, getRoom, loadToken, Session } from './net';
+import { DEFAULT_GAME, isGameId, roomGame, TABS, tabOf, wireGame, type GameTab } from './games';
+import { ApiError, createRoom, getRoom, listGames, loadToken, Session, type CreateRoomReq } from './net';
 import { renderTable, type TableCtx } from './table';
-import type { RoomInfo, ScoreBreakdown, ServerMsg, Sides, StateMsg } from './types';
+import {
+  isWireState,
+  type GameId,
+  type GameInfo,
+  type RoomInfo,
+  type ScoreBreakdown,
+  type ServerMsg,
+  type Sides,
+  type StateMsg,
+  type WireStateMsg,
+} from './types';
+import { initialUi, renderWireTable, wireCreateForm, type WireTableCtx } from './wire-ui';
+import { missionName } from './games';
+import { equipmentName, type WireUi } from './wire';
 
 const root = document.getElementById('app')!;
 
 const STYLE_KEY = 'bgs:style';
 const NAME_KEY = 'bgs:name';
+const TAB_KEY = 'bgs:tab';
 
 interface RoomState {
   code: string;
   session: Session | null;
   info: RoomInfo | null;
   seat: number | null;
-  state: StateMsg | null;
+  state: StateMsg | WireStateMsg | null;
+  /** civ-draft: the final scores. (wire-coop ends in `state.view.outcome`.) */
   over: { scores: ScoreBreakdown[]; winners: number[] } | null;
   /** A stopping error (room gone, seat taken over…). */
   fatal: { code: string; message: string } | null;
   /** A passing error shown as a toast. */
   notice: string | null;
   connected: boolean;
+  /** civ-draft: the card shown in the choice sheet. */
   selected: number | null;
+  /** wire-coop: the picks of the move being built. */
+  ui: WireUi;
 }
 
 const app = {
   forge: null as Forge | null,
   style: localStorage.getItem(STYLE_KEY) ?? '',
   room: null as RoomState | null,
+  /** `GET /api/games`: null while loading or after a failure. */
+  games: null as GameInfo[] | null,
+  gamesFailed: false,
 };
+
+function loadGames(): void {
+  app.gamesFailed = false;
+  listGames()
+    .then((games) => (app.games = games))
+    .catch(() => (app.gamesFailed = true))
+    .finally(render);
+}
+
+// The tab survives a reload: `/g/<game>` carries it, and `/` falls back to the last one used.
+
+function rememberTab(id: GameId): void {
+  try {
+    localStorage.setItem(TAB_KEY, id);
+  } catch {
+    /* storage blocked: the URL still carries the tab */
+  }
+}
+
+function currentTab(): GameTab {
+  const m = /^\/g\/([a-z-]+)\/?$/.exec(location.pathname);
+  if (m && isGameId(m[1])) {
+    rememberTab(m[1]);
+    return tabOf(m[1]);
+  }
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(TAB_KEY);
+  } catch {
+    /* ignore */
+  }
+  return tabOf(isGameId(stored) ? stored : DEFAULT_GAME);
+}
 
 // ---- Routing ----
 
@@ -77,6 +135,7 @@ function enterRoom(code: string, name: string | null): void {
     notice: null,
     connected: false,
     selected: null,
+    ui: initialUi(),
   };
   app.room = r;
   if (loadToken(code) || name) {
@@ -133,10 +192,15 @@ function onMessage(r: RoomState, msg: ServerMsg): void {
       break;
     }
     case 'state':
-      if (!r.state || msg.step !== r.state.step) r.selected = null;
+      if (!r.state || msg.step !== r.state.step) {
+        r.selected = null;
+        r.ui = initialUi();
+      }
       r.state = msg;
       break;
     case 'game_over':
+      // wire-coop reads its end from `view.outcome`; this is the civ-draft scores.
+      if ('outcome' in msg) break;
       r.over = { scores: msg.scores, winners: msg.winners };
       break;
     case 'error': {
@@ -198,10 +262,11 @@ function styleSwitch(): HTMLElement | null {
   );
 }
 
-function header(title: string, extra?: Node | null): HTMLElement {
+function header(title: string, extra?: Node | null, game: GameId = DEFAULT_GAME): HTMLElement {
+  const home = `/g/${game}`;
   return h(
     'header.top',
-    h('a.brand', { href: '/', onclick: (e: Event) => (e.preventDefault(), navigate('/')) }, '9TG'),
+    h('a.brand', { href: home, onclick: (e: Event) => (e.preventDefault(), navigate(home)) }, tabOf(game).brand),
     h('div.title', title),
     extra ?? null,
     styleSwitch(),
@@ -228,8 +293,73 @@ function nameField(): HTMLInputElement {
   }) as HTMLInputElement;
 }
 
+function tabsNav(active: GameId): HTMLElement {
+  return h(
+    'nav.tabs',
+    { role: 'tablist', 'aria-label': 'Gry' },
+    TABS.map((t) =>
+      h(
+        `a.tab${t.id === active ? '.active' : ''}`,
+        {
+          href: `/g/${t.id}`,
+          role: 'tab',
+          'aria-selected': t.id === active ? 'true' : 'false',
+          'data-game': t.id,
+          onclick: (e: Event) => (e.preventDefault(), navigate(`/g/${t.id}`)),
+        },
+        t.label,
+      ),
+    ),
+  );
+}
+
 function homeView(): HTMLElement {
+  const tab = currentTab();
   const nameInput = nameField();
+  const create = tab.id === 'wire-coop' ? wireCreate(nameInput) : civCreate(nameInput);
+  const codeInput = h('input', {
+    type: 'text',
+    maxLength: 5,
+    placeholder: 'KOD',
+    autocapitalize: 'characters',
+    class: 'code-input',
+    value: form.code,
+    oninput: (e: Event) => (form.code = (e.target as HTMLInputElement).value),
+  }) as HTMLInputElement;
+  const join = h(
+    'form.card-box',
+    {
+      onsubmit: (e: Event) => {
+        e.preventDefault();
+        const code = codeInput.value.trim().toUpperCase();
+        if (/^[A-Z0-9]{5}$/.test(code)) navigate(`/r/${code}`);
+      },
+    },
+    h('h2', 'Dołącz do pokoju'),
+    h('div.row', codeInput, h('button', { type: 'submit' }, 'Dołącz')),
+  );
+  return h('div.page', header(tab.title, null, tab.id), tabsNav(tab.id), h('main.home', { 'data-game': tab.id }, create, join));
+}
+
+/** Creates a room, remembers the name and opens the room. Throws for the form to show. */
+async function createAndEnter(req: CreateRoomReq, name: string): Promise<void> {
+  localStorage.setItem(NAME_KEY, name);
+  const info = await createRoom(req);
+  history.pushState(null, '', `/r/${info.room}`);
+  route(name || null);
+}
+
+function wireCreate(nameInput: HTMLInputElement): HTMLElement {
+  return wireCreateForm({
+    game: wireGame(app.games),
+    loadFailed: app.gamesFailed,
+    nameInput,
+    create: createAndEnter,
+    reload: () => (app.games || !app.gamesFailed ? render() : loadGames()),
+  });
+}
+
+function civCreate(nameInput: HTMLInputElement): HTMLElement {
   const seatList = h('div.seat-pick');
   const error = h('p.error');
 
@@ -265,13 +395,10 @@ function homeView(): HTMLElement {
       onsubmit: async (e: Event) => {
         e.preventDefault();
         const name = nameInput.value.trim();
-        localStorage.setItem(NAME_KEY, name);
         error.textContent = '';
         try {
           const bots = [...form.bots].filter((b) => b > 0 && b < form.seats).sort((a, b) => a - b);
-          const info = await createRoom(form.seats, bots, form.sides);
-          history.pushState(null, '', `/r/${info.room}`);
-          route(name || null);
+          await createAndEnter({ game: 'civ-draft', seats: form.seats, bots, sides: form.sides }, name);
         } catch (err) {
           error.textContent = `Nie udało się utworzyć pokoju: ${(err as Error).message}`;
         }
@@ -309,44 +436,76 @@ function homeView(): HTMLElement {
     error,
   );
 
-  const codeInput = h('input', {
-    type: 'text',
-    maxLength: 5,
-    placeholder: 'KOD',
-    autocapitalize: 'characters',
-    class: 'code-input',
-    value: form.code,
-    oninput: (e: Event) => (form.code = (e.target as HTMLInputElement).value),
-  }) as HTMLInputElement;
-  const join = h(
-    'form.card-box',
-    {
-      onsubmit: (e: Event) => {
-        e.preventDefault();
-        const code = codeInput.value.trim().toUpperCase();
-        if (/^[A-Z0-9]{5}$/.test(code)) navigate(`/r/${code}`);
-      },
-    },
-    h('h2', 'Dołącz do pokoju'),
-    h('div.row', codeInput, h('button', { type: 'submit' }, 'Dołącz')),
-  );
+  return create;
+}
 
-  return h('div.page', header('9 Twarzy Grupy'), h('main.home', create, join));
+/** A bot seat: set up as one, or left empty when the game started (bots fill it). */
+function isBotSeat(info: RoomInfo | null, seat: number): boolean {
+  const s = info?.seats[seat];
+  return s?.kind === 'bot' || (info != null && info.status !== 'lobby' && s != null && !s.taken);
 }
 
 function seatName(info: RoomInfo | null, seat: number): string {
   const s = info?.seats[seat];
   if (s?.name) return s.name;
-  if (s?.kind === 'bot' || (info && info.status !== 'lobby' && s && !s.taken)) return `Bot ${seat + 1}`;
+  if (isBotSeat(info, seat)) return `Bot ${seat + 1}`;
   return `Gracz ${seat + 1}`;
 }
 
+/** The game a room plays: from its state when there is one, else from the room info. */
+function gameOf(r: RoomState): GameId {
+  if (r.state) return isWireState(r.state) ? 'wire-coop' : 'civ-draft';
+  return roomGame(r.info);
+}
+
+/** A new room with the settings of the one that just ended; the others get the new link from the lobby. */
+async function playAgain(r: RoomState, st: WireStateMsg): Promise<void> {
+  const info = r.info;
+  const seats = info?.seats.length ?? st.view.rows.length;
+  const botCount = Math.min(seats - 1, info ? info.seats.filter((_, i) => isBotSeat(info, i)).length : seats - 1);
+  const config = info?.config ?? { mission: st.view.mission, equipment: st.view.equipment.map((e) => e.id) };
+  const bots = Array.from({ length: botCount }, (_, i) => seats - botCount + i);
+  try {
+    await createAndEnter({ game: 'wire-coop', seats, bots, config }, localStorage.getItem(NAME_KEY) ?? '');
+  } catch (err) {
+    toast(r, `Nie udało się utworzyć pokoju: ${(err as Error).message}`);
+    render();
+  }
+}
+
+function wireTableCtx(r: RoomState, st: WireStateMsg): WireTableCtx {
+  const wire = wireGame(app.games);
+  return {
+    state: st,
+    ui: r.ui,
+    text: {
+      me: st.view.player,
+      name: (seat) => seatName(r.info, seat),
+      isBot: (seat) => isBotSeat(r.info, seat),
+      equipment: st.view.equipment,
+    },
+    mission: wire?.options.missions?.find((m) => m.id === st.view.mission) ?? null,
+    setUi: (ui) => {
+      r.ui = ui;
+      render();
+    },
+    act: (move) => {
+      r.ui = initialUi();
+      if (!r.session?.send({ type: 'act', move })) toast(r, 'Brak połączenia, spróbuj za chwilę.');
+      render();
+    },
+    playAgain: () => void playAgain(r, st),
+    newGame: () => navigate('/g/wire-coop'),
+  };
+}
+
 function roomView(r: RoomState): HTMLElement {
+  const game = gameOf(r);
   const dot = h(`span.conn${r.connected ? '.on' : ''}`, { title: r.connected ? 'Połączono' : 'Brak połączenia' });
   const page = h('div.page');
   if (r.fatal) {
     page.append(
-      header(`Pokój ${r.code}`),
+      header(`Pokój ${r.code}`, null, game),
       h(
         'main.card-box.center',
         h('p', r.fatal.message),
@@ -363,17 +522,21 @@ function roomView(r: RoomState): HTMLElement {
               'Graj tutaj',
             )
           : null,
-        h('p', h('a', { href: '/', onclick: (e: Event) => (e.preventDefault(), navigate('/')) }, 'Nowa gra')),
+        h('p', h('a', { href: `/g/${game}`, onclick: (e: Event) => (e.preventDefault(), navigate(`/g/${game}`)) }, 'Nowa gra')),
       ),
     );
     return page;
   }
   if (r.seat === null || !r.session) {
-    page.append(header(`Pokój ${r.code}`), joinView(r));
+    page.append(header(`Pokój ${r.code}`, null, game), joinView(r));
     return page;
   }
   if (!r.state) {
-    page.append(header(`Pokój ${r.code}`, dot), lobbyView(r));
+    page.append(header(`Pokój ${r.code}`, dot, game), lobbyView(r));
+  } else if (isWireState(r.state)) {
+    const v = r.state.view;
+    const title = v.outcome ? 'Koniec gry' : `Kable · akcja ${v.turn + 1}`;
+    page.append(header(title, dot, 'wire-coop'), renderWireTable(wireTableCtx(r, r.state)));
   } else {
     const ctx: TableCtx = {
       look: { forge: app.forge, style: app.style || app.forge?.styles[0]?.id || '' },
@@ -390,7 +553,7 @@ function roomView(r: RoomState): HTMLElement {
         if (!r.session?.send({ type: 'act', move })) toast(r, 'Brak połączenia, spróbuj za chwilę.');
         render();
       },
-      newGame: () => navigate('/'),
+      newGame: () => navigate('/g/civ-draft'),
     };
     const v = r.state.view;
     const title = r.over ? 'Koniec gry' : `Epoka ${['I', 'II', 'III'][v.age - 1]} · tura ${Math.min(v.turn, 6)}/6`;
@@ -407,7 +570,7 @@ function joinView(r: RoomState): HTMLElement {
     return h(
       'main.card-box.center',
       h('p', ERROR_TEXT.game_started),
-      h('p', h('a', { href: '/', onclick: (e: Event) => (e.preventDefault(), navigate('/')) }, 'Nowa gra')),
+      h('p', h('a', { href: `/g/${gameOf(r)}`, onclick: (e: Event) => (e.preventDefault(), navigate(`/g/${gameOf(r)}`)) }, 'Nowa gra')),
     );
   }
   const free = info.seats.filter((s) => s.kind === 'human' && !s.taken).length;
@@ -452,6 +615,21 @@ function seatList(info: RoomInfo, me: number | null): HTMLElement {
   );
 }
 
+/** One line on the room's wire-coop settings, from the public `config`. */
+function wireSettings(info: RoomInfo): HTMLElement | null {
+  if (!info.config) return null;
+  const wire = wireGame(app.games);
+  const mission = wire?.options.missions?.find((m) => m.id === info.config!.mission);
+  const cards = info.config.equipment.map((id) => {
+    const c = wire?.options.equipment?.find((e) => e.id === id);
+    return c ? equipmentName(c) : id;
+  });
+  return h(
+    'p.hint.room-settings',
+    `Misja: ${mission ? missionName(mission) : info.config.mission} · wyposażenie: ${cards.length ? cards.join(', ') : 'brak'}`,
+  );
+}
+
 function lobbyView(r: RoomState): HTMLElement {
   const info = r.info;
   const link = `${location.origin}/r/${r.code}`;
@@ -459,7 +637,7 @@ function lobbyView(r: RoomState): HTMLElement {
   const canStart = info != null && (info.host === r.seat || !hostConnected);
   const copy = async () => {
     try {
-      if (navigator.share) await navigator.share({ title: '9 Twarzy Grupy', url: link });
+      if (navigator.share) await navigator.share({ title: tabOf(gameOf(r)).title, url: link });
       else {
         await navigator.clipboard.writeText(link);
         toast(r, 'Skopiowano link.');
@@ -481,6 +659,7 @@ function lobbyView(r: RoomState): HTMLElement {
       'section.card-box',
       h('h2', 'Miejsca'),
       info ? seatList(info, r.seat) : h('p', 'Wczytywanie…'),
+      info ? wireSettings(info) : null,
       info?.seats.some((s) => s.kind === 'human' && !s.taken) ? h('p.hint', 'Wolne miejsca zajmą boty.') : null,
       canStart
         ? h('button.primary', { onclick: () => r.session?.send({ type: 'start' }), disabled: !r.connected }, 'Rozpocznij grę')
@@ -491,6 +670,7 @@ function lobbyView(r: RoomState): HTMLElement {
 
 // ---- Boot ----
 
+loadGames();
 forge().then((f) => {
   app.forge = f;
   if (f && !f.styles.some((s) => s.id === app.style)) app.style = f.styles[0]?.id ?? '';
