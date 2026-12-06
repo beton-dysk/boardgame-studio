@@ -133,6 +133,13 @@ describe('animations: what changed between two views', () => {
     expect(diffViews(snapshot(before), before)).toEqual([]);
   });
 
+  it('starts without animations in another room, even with a similar log', () => {
+    const a = view({ log_len: 3 });
+    const b = view({ log_len: 3, failures: 2 });
+    expect(diffViews(snapshot(a, 'ROOM1'), b, 'ROOM1')).toContainEqual({ kind: 'fail', id: FAILURES_ID });
+    expect(diffViews(snapshot(a, 'ROOM1'), b, 'ROOM2')).toEqual([]);
+  });
+
   it('has a stable element id for every part of the table', () => {
     expect(wireId(1, 4)).toBe('w-1-4');
     expect(standId(2)).toBe('stand-2');

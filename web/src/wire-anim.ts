@@ -54,6 +54,8 @@ export interface AnimEvent {
 
 /** What is remembered of the last view drawn. */
 export interface Snapshot {
+  /** Which game the view belongs to (the room code): another game starts without animations. */
+  key: string;
   /** `stand:slot` -> state. */
   slots: Record<string, string>;
   tokens: Record<string, number>;
@@ -66,10 +68,11 @@ export interface Snapshot {
   logLen: number;
 }
 
-export function snapshot(v: WireView): Snapshot {
+export function snapshot(v: WireView, key = ''): Snapshot {
   const slots: Record<string, string> = {};
   v.stands.forEach((row, stand) => row.forEach((s, slot) => (slots[`${stand}:${slot}`] = s.state)));
   return {
+    key,
     slots,
     tokens: { ...v.tokens_left },
     failures: v.failures,
@@ -105,10 +108,10 @@ function spotsOf(ev: WireLogEvent): { point: Spot[]; own: Spot[] } {
 
 /**
  * The animations that bring the table from `prev` to the new view. Nothing
- * for the first view and for a different game (the log got shorter).
+ * for the first view and for a different game (another `key`, or the log got shorter).
  */
-export function diffViews(prev: Snapshot | null, next: WireView): AnimEvent[] {
-  if (!prev || next.log_len < prev.logLen) return [];
+export function diffViews(prev: Snapshot | null, next: WireView, key = ''): AnimEvent[] {
+  if (!prev || prev.key !== key || next.log_len < prev.logLen) return [];
   const out: AnimEvent[] = [];
   const now = snapshot(next);
 
@@ -155,10 +158,10 @@ export function playAnimations(root: ParentNode, events: AnimEvent[]): void {
 
 let last: Snapshot | null = null;
 
-/** Call once per drawn table: animates what changed since the previous call. */
-export function animate(root: ParentNode, view: WireView): void {
-  playAnimations(root, diffViews(last, view));
-  last = snapshot(view);
+/** Call once per drawn table: animates what changed since the previous call. `key` names the game (room code). */
+export function animate(root: ParentNode, view: WireView, key = ''): void {
+  playAnimations(root, diffViews(last, view, key));
+  last = snapshot(view, key);
 }
 
 /** Forgets the previous view (a new room starts without animations). */

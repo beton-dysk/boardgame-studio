@@ -56,6 +56,7 @@ export interface Picks {
 
 // The zoomed stand survives redraws (the table redraws on every state).
 let zoomed: number | null = null;
+let zoomRoom = '';
 
 function wireButton(
   slot: SlotModel,
@@ -279,6 +280,10 @@ function centre(ctx: WireTableCtx): HTMLElement {
  */
 export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement[] {
   const v = ctx.state.view;
+  if (zoomRoom !== ctx.room) {
+    zoomRoom = ctx.room;
+    zoomed = null;
+  }
   const seats = v.announced.length;
   const stands = buildStands(v, ctx.text.name);
   const zones = tableZones(stands, seats, v.player);

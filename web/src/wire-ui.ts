@@ -269,6 +269,8 @@ export interface WireTableCtx {
   state: WireStateMsg;
   ui: WireUi;
   text: TextCtx;
+  /** The room code: a table of another room starts without animations and without a zoom. */
+  room: string;
   /** Mission texts, when the game list has been loaded. */
   mission: MissionInfo | null;
   setUi(ui: WireUi): void;
@@ -487,6 +489,6 @@ export function renderWireTable(ctx: WireTableCtx): HTMLElement {
     logView(ctx),
     rulesView(ctx),
   );
-  animate(main, v);
+  animate(main, v, ctx.room);
   return main;
 }

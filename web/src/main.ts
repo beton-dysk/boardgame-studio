@@ -477,6 +477,7 @@ function wireTableCtx(r: RoomState, st: WireStateMsg): WireTableCtx {
   const wire = wireGame(app.games);
   return {
     state: st,
+    room: r.code,
     ui: r.ui,
     text: {
       me: st.view.player,
