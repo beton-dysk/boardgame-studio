@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wire-coop/missions.schema.json",
+  "title": "Wire Co-op missions",
+  "description": "A list of missions (data/missions.json): `{\"missions\": [...]}` or a bare array. Unknown fields are rejected. Every option is optional except `id`, `players` and `wires`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["missions"],
+      "additionalProperties": false,
+      "properties": {
+        "missions": { "type": "array", "items": { "$ref": "#/$defs/mission" } }
+      }
+    },
+    { "type": "array", "items": { "$ref": "#/$defs/mission" } }
+  ],
+  "$defs": {
+    "mission": {
+      "type": "object",
+      "required": ["id", "players", "wires"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Unique mission id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "description": { "type": "string" },
+        "players": {
+          "description": "Seats the mission supports (at least 2, and min <= max).",
+          "type": "object",
+          "required": ["min", "max"],
+          "additionalProperties": false,
+          "properties": {
+            "min": { "type": "integer", "minimum": 2 },
+            "max": { "type": "integer", "minimum": 2 }
+          }
+        },
+        "wires": {
+          "description": "Sparse map of copies in play. A kind name (`\"number\": 4`) sets every type of that kind; a type key (`\"hazard:3.5\": 1`) sets one type and overrides the kind entry. Missing means 0, and the most is the registry's `copies`. Hazard and neutral wire counts go here.",
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "failure_limit": {
+          "description": "Failures that lose the game. Missing: the number of players.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "toggles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "solo_cut": {
+              "description": "Players may solo-cut all remaining copies of a type they hold.",
+              "type": "boolean",
+              "default": true
+            },
+            "public_claims": {
+              "description": "The type named in a failed guess is public.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "setup": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "face_up_start": {
+              "description": "Wires per player that start face up (with a public info token).",
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hidden_tokens": {
+              "description": "A wrong guess leaves the pointed-at wire face down: no info token (a hazard still ends the game).",
+              "type": "boolean",
+              "default": false
+            },
+            "sequence": {
+              "description": "Ordered groups of wire types. A type can only be named once every wire of the groups before its group is cut; types in no group are free. An entry is a number (`3` means `number:3`) or a type key (`\"neutral:6.25\"`) of a wire that is in play and is not a hazard.",
+              "type": "array",
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "oneOf": [
+                    { "type": "integer", "minimum": 0 },
+                    { "type": "string", "minLength": 1 }
+                  ]
+                }
+              }
+            },
+            "turn_limit": {
+              "description": "The team loses when this many main actions are done without a win. Free actions do not count.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "no_solo_cut": {
+              "description": "The same as `toggles.solo_cut` = false.",
+              "type": "boolean",
+              "default": false
+            },
+            "communication": {
+              "description": "Every player may publicly announce the type of one of their face-down wires once per game (a free action).",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "missions": [
+        {
+          "id": "my-mission",
+          "players": { "min": 3, "max": 5 },
+          "wires": { "number": 4, "hazard:6.5": 1 },
+          "failure_limit": 4,
+          "toggles": { "solo_cut": true, "public_claims": true },
+          "setup": { "face_up_start": 1 },
+          "rules": {
+            "hidden_tokens": true,
+            "sequence": [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]],
+            "turn_limit": 40,
+            "communication": true
+          }
+        }
+      ]
+    }
+  ]
+}

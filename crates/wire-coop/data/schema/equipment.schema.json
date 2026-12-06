@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wire-coop/equipment.schema.json",
+  "title": "Wire Co-op equipment",
+  "description": "A list of equipment cards (data/equipment.json): `{\"equipment\": [...]}` or a bare array. Cards are held by the team; each use spends one of the card's `uses`. Unknown fields are rejected.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["equipment"],
+      "additionalProperties": false,
+      "properties": {
+        "equipment": { "type": "array", "items": { "$ref": "#/$defs/card" } }
+      }
+    },
+    { "type": "array", "items": { "$ref": "#/$defs/card" } }
+  ],
+  "$defs": {
+    "card": {
+      "type": "object",
+      "required": ["id", "uses", "effect"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Unique card id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "description": { "type": "string" },
+        "uses": {
+          "description": "How many times the card can be used in a game.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "effect": { "$ref": "#/$defs/effect" }
+      }
+    },
+    "effect": {
+      "description": "What the card does, chosen by `type`.",
+      "oneOf": [
+        {
+          "description": "Free action: the table learns the number of one face-down wire of another player modulo `modulus` (2 = odd or even). A wire without a number has no residue, which the table learns as well.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "reveal_parity" },
+            "modulus": { "type": "integer", "minimum": 2, "default": 2 }
+          }
+        },
+        {
+          "description": "Free action: the table learns whether face-down wire A sorts below wire B (`or_equal`: below or equal). A wire of the actor may be one of the two.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "compare" },
+            "or_equal": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "description": "Main action: one guess names two types the actor holds; it is a hit if the wire is either of them. A miss costs one failure.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": { "type": { "const": "double_guess" } }
+        },
+        {
+          "description": "Passive: a wrong guess does not advance the failure counter (a game-ending wire is not absorbed). Each absorbed failure spends one use.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": { "type": { "const": "absorb_failure" } }
+        },
+        {
+          "description": "Free action: two players swap one face-down wire each, blindly; both rows are sorted again.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": { "type": { "const": "swap_wires" } }
+        },
+        {
+          "description": "Free action: the actor secretly sees one face-down wire of another player.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": { "type": { "const": "peek" } }
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "equipment": [
+        { "id": "my-lens", "uses": 2, "effect": { "type": "peek" } },
+        { "id": "my-mod3", "uses": 1, "effect": { "type": "reveal_parity", "modulus": 3 } },
+        { "id": "my-order", "uses": 2, "effect": { "type": "compare", "or_equal": true } }
+      ]
+    }
+  ]
+}

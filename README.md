@@ -14,6 +14,7 @@ Created from **beton-dysk/nas-app-template** and wired into the homelab conventi
 |---|---|
 | `crates/engine` | Generic turn-based core: simultaneous actions, per-player views with hidden information, seeded RNG, determinization hook, one `Agent` interface for humans, bots and LLMs. |
 | `crates/civ-draft` | Rules of a 3-7 player card-drafting civilization game, data in `crates/civ-draft/data/` (numeric ids, English keys only), and `HeuristicAgent`, a greedy bot. |
+| `crates/wire-coop` | Original engine for a cooperative wire-cutting deduction game (2-5 players), data-driven missions and equipment in `crates/wire-coop/data/` (invented examples only, with JSON Schemas), `DeductionAgent` and the `wire-sim` batch simulator (`--compare`, `--csv`). See [`crates/wire-coop/README.md`](crates/wire-coop/README.md). |
 | `crates/server` | `boardgame-server`: in-memory rooms (3-7 seats, bots, join by room code, reconnect by seat token), WebSocket play at `/api/ws`, REST under `/api`, static web client. Protocol: [`docs/protocol.md`](docs/protocol.md). |
 
 Run the tests with `cargo test --workspace`. Run the server locally with `cargo run -p server` (port 8080, see `docs/protocol.md` for the settings).

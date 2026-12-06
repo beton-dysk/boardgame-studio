@@ -1,0 +1,566 @@
+//! Data formats: the wire registry (`data/wires.json`), missions
+//! (`data/missions.json`) and equipment (`data/equipment.json`).
+//!
+//! All files use string keys, registries and sparse maps, like the data of
+//! `civ-draft`. The engine never looks at names: [`resolve_wires`] turns a
+//! registry plus a mission into a compact table of [`WireType`]s sorted by
+//! position, and from then on a wire is its index in that table (`WireId`).
+//! Because the table is sorted, comparing ids compares sort positions.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Built-in wire registry.
+pub const WIRES_JSON: &str = include_str!("../data/wires.json");
+/// Built-in example missions.
+pub const MISSIONS_JSON: &str = include_str!("../data/missions.json");
+/// Built-in example equipment cards.
+pub const EQUIPMENT_JSON: &str = include_str!("../data/equipment.json");
+/// Mission used by `Config::default()`.
+pub const DEFAULT_MISSION: &str = "example-basic";
+/// Most wire types in one mission (domains are `u128` bit sets).
+pub const MAX_TYPES: usize = 128;
+
+/// Error while loading or resolving data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataError(pub String);
+
+impl fmt::Display for DataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DataError {}
+
+fn err<T>(msg: impl Into<String>) -> Result<T, DataError> {
+    Err(DataError(msg.into()))
+}
+
+/// One entry of the wire registry: a kind of wire with one or more types.
+///
+/// `values` makes numbered wires (`number:3`), `sort_pos` makes special wires
+/// without a number at a fractional sort position (`hazard:3.5`). Both give
+/// every type its place in the sorted rows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KindDef {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_pos: Vec<f64>,
+    /// Copies of each type that exist (the most a mission may use).
+    pub copies: u32,
+    /// Revealing a wire of this kind loses the game; such wires cannot be named.
+    #[serde(default)]
+    pub ends_game_on_cut: bool,
+    /// Whether a player can name this kind (default: unless it ends the game).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nameable: Option<bool>,
+}
+
+/// Registry of wire kinds: `{"kinds": {"number": {...}, ...}}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    pub kinds: BTreeMap<String, KindDef>,
+}
+
+/// One wire type in play: the unit of the sparse count maps and of the rows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireType {
+    /// `kind:position`, e.g. `number:3` or `hazard:3.5`.
+    pub key: String,
+    pub kind: String,
+    /// The number of a numbered wire.
+    pub value: Option<u32>,
+    pub pos: f64,
+    /// Copies in play in this mission.
+    pub copies: u32,
+    pub ends_game_on_cut: bool,
+    pub nameable: bool,
+}
+
+impl WireType {
+    /// Whether the mission can only be won by cutting this wire.
+    pub fn must_cut(&self) -> bool {
+        !self.ends_game_on_cut
+    }
+}
+
+fn pos_key(kind: &str, pos: f64) -> String {
+    format!("{kind}:{pos}")
+}
+
+impl Registry {
+    /// The built-in registry (`data/wires.json`).
+    pub fn builtin() -> Registry {
+        Registry::from_json(WIRES_JSON).expect("built-in wires.json is valid")
+    }
+
+    /// Parses and validates a registry file.
+    pub fn from_json(json: &str) -> Result<Registry, DataError> {
+        let registry: Registry =
+            serde_json::from_str(json).map_err(|e| DataError(format!("wires: {e}")))?;
+        registry.validate()?;
+        Ok(registry)
+    }
+
+    fn validate(&self) -> Result<(), DataError> {
+        let mut seen: Vec<(f64, String)> = Vec::new();
+        for (kind, def) in &self.kinds {
+            if kind.is_empty() || kind.contains(':') {
+                return err(format!(
+                    "wires: kind name `{kind}` must be non-empty and have no `:`"
+                ));
+            }
+            if def.values.is_empty() && def.sort_pos.is_empty() {
+                return err(format!("wires: kind `{kind}` needs `values` or `sort_pos`"));
+            }
+            if def.copies == 0 {
+                return err(format!("wires: kind `{kind}` needs at least 1 copy"));
+            }
+            for pos in def.positions() {
+                if !pos.is_finite() {
+                    return err(format!("wires: kind `{kind}` has a non-finite position"));
+                }
+                if let Some((_, other)) = seen.iter().find(|(p, _)| *p == pos) {
+                    return err(format!(
+                        "wires: position {pos} is used twice (`{other}` and `{kind}`); every wire type needs its own sort position"
+                    ));
+                }
+                seen.push((pos, kind.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// All wire types of the registry, sorted by position.
+    fn all_types(&self) -> Vec<WireType> {
+        let mut types = Vec::new();
+        for (kind, def) in &self.kinds {
+            let numbered = def.values.iter().map(|&v| (Some(v), v as f64));
+            let special = def.sort_pos.iter().map(|&p| (None, p));
+            for (value, pos) in numbered.chain(special) {
+                types.push(WireType {
+                    key: pos_key(kind, pos),
+                    kind: kind.clone(),
+                    value,
+                    pos,
+                    copies: def.copies,
+                    ends_game_on_cut: def.ends_game_on_cut,
+                    nameable: def.nameable.unwrap_or(!def.ends_game_on_cut),
+                });
+            }
+        }
+        types.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+        types
+    }
+}
+
+impl KindDef {
+    fn positions(&self) -> impl Iterator<Item = f64> + '_ {
+        self.values
+            .iter()
+            .map(|&v| v as f64)
+            .chain(self.sort_pos.iter().copied())
+    }
+}
+
+/// Number of players a mission supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerRange {
+    pub min: usize,
+    pub max: usize,
+}
+
+/// Rule switches of a mission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Toggles {
+    /// Players may solo-cut all remaining copies of a value they hold.
+    #[serde(default = "yes")]
+    pub solo_cut: bool,
+    /// The value named in a failed guess is public (the speaker said it aloud).
+    #[serde(default = "yes")]
+    pub public_claims: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Toggles {
+    fn default() -> Self {
+        Toggles {
+            solo_cut: true,
+            public_claims: true,
+        }
+    }
+}
+
+/// One mission: which wires are in play and the rule settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mission {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub players: PlayerRange,
+    /// Sparse map of copies in play. A kind name (`"number": 4`) sets every
+    /// type of that kind; a type key (`"hazard:3.5": 1`) sets one type and
+    /// overrides the kind entry. Absent means 0.
+    pub wires: BTreeMap<String, u32>,
+    /// Failures that lose the game; absent means the number of players.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_limit: Option<u32>,
+    #[serde(default)]
+    pub toggles: Toggles,
+    /// Setup options (`face_up_start`).
+    #[serde(default)]
+    pub setup: SetupDef,
+    /// Rule options (`hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`,
+    /// `communication`).
+    #[serde(default)]
+    pub rules: RulesDef,
+}
+
+/// Setup options of a mission (`setup` object).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupDef {
+    /// Wires per player that start face up (with a public info token).
+    #[serde(default)]
+    pub face_up_start: u32,
+}
+
+/// One entry of a `sequence` group: a number (`3` means `number:3`) or a wire
+/// type key (`"neutral:6.25"`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SeqEntry {
+    Number(u32),
+    Key(String),
+}
+
+impl SeqEntry {
+    fn key(&self) -> String {
+        match self {
+            SeqEntry::Number(n) => format!("number:{n}"),
+            SeqEntry::Key(k) => k.clone(),
+        }
+    }
+}
+
+/// Rule options of a mission (`rules` object); all are optional.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesDef {
+    /// A wrong guess leaves the pointed-at wire face down (no info token).
+    #[serde(default)]
+    pub hidden_tokens: bool,
+    /// Ordered groups of wire types: a type may only be named once every wire
+    /// of the groups before its group is cut. Types in no group are free.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sequence: Vec<Vec<SeqEntry>>,
+    /// The team loses when this many actions are done without a win.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_limit: Option<u32>,
+    /// Same as `toggles.solo_cut = false`.
+    #[serde(default)]
+    pub no_solo_cut: bool,
+    /// Every player may publicly announce one of their wires once per game.
+    #[serde(default)]
+    pub communication: bool,
+}
+
+impl Mission {
+    /// Failure limit for `players` seats.
+    pub fn failure_limit_for(&self, players: usize) -> u32 {
+        self.failure_limit.unwrap_or(players as u32)
+    }
+}
+
+/// A list of missions: `{"missions": [...]}` (a bare array is accepted too).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissionSet {
+    pub missions: Vec<Mission>,
+}
+
+impl MissionSet {
+    /// The built-in example missions (`data/missions.json`).
+    pub fn builtin() -> MissionSet {
+        MissionSet::from_json(MISSIONS_JSON).expect("built-in missions.json is valid")
+    }
+
+    /// Parses and validates a missions file.
+    pub fn from_json(json: &str) -> Result<MissionSet, DataError> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|e| DataError(format!("missions: {e}")))?;
+        let value = if value.is_array() {
+            serde_json::json!({ "missions": value })
+        } else {
+            value
+        };
+        let set: MissionSet =
+            serde_json::from_value(value).map_err(|e| DataError(format!("missions: {e}")))?;
+        set.validate()?;
+        Ok(set)
+    }
+
+    fn validate(&self) -> Result<(), DataError> {
+        for (i, m) in self.missions.iter().enumerate() {
+            if m.id.is_empty() {
+                return err(format!("missions: mission #{i} has an empty id"));
+            }
+            if self.missions[..i].iter().any(|o| o.id == m.id) {
+                return err(format!("missions: duplicate mission id `{}`", m.id));
+            }
+            if m.players.min < 2 || m.players.min > m.players.max {
+                return err(format!(
+                    "missions: `{}` needs 2 <= players.min <= players.max",
+                    m.id
+                ));
+            }
+            if m.failure_limit == Some(0) {
+                return err(format!("missions: `{}` has failure_limit 0", m.id));
+            }
+            if m.rules.turn_limit == Some(0) {
+                return err(format!("missions: `{}` has turn_limit 0", m.id));
+            }
+            if m.rules.sequence.iter().any(Vec::is_empty) {
+                return err(format!(
+                    "missions: `{}` has an empty group in `sequence`",
+                    m.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Mission by id.
+    pub fn get(&self, id: &str) -> Option<&Mission> {
+        self.missions.iter().find(|m| m.id == id)
+    }
+}
+
+/// Resolves the sparse wire counts of `mission` against `registry` into the
+/// table of wire types in play, sorted by position (the index is the `WireId`).
+pub fn resolve_wires(registry: &Registry, mission: &Mission) -> Result<Vec<WireType>, DataError> {
+    let all = registry.all_types();
+    let mut counts = vec![0u32; all.len()];
+    // Kind entries first, then type entries override them.
+    for (key, &count) in &mission.wires {
+        if key.contains(':') {
+            continue;
+        }
+        let Some(def) = registry.kinds.get(key) else {
+            return err(format!(
+                "mission `{}`: unknown wire kind `{key}`",
+                mission.id
+            ));
+        };
+        for (i, t) in all.iter().enumerate() {
+            if &t.kind == key {
+                counts[i] = count;
+            }
+        }
+        if count > def.copies {
+            return err(format!(
+                "mission `{}`: `{key}` asks for {count} copies, only {} exist",
+                mission.id, def.copies
+            ));
+        }
+    }
+    for (key, &count) in &mission.wires {
+        let Some((kind, pos)) = key.split_once(':') else {
+            continue;
+        };
+        let pos: f64 = pos
+            .parse()
+            .map_err(|_| DataError(format!("mission `{}`: bad wire key `{key}`", mission.id)))?;
+        let Some(i) = all.iter().position(|t| t.kind == kind && t.pos == pos) else {
+            return err(format!("mission `{}`: unknown wire `{key}`", mission.id));
+        };
+        if count > all[i].copies {
+            return err(format!(
+                "mission `{}`: `{key}` asks for {count} copies, only {} exist",
+                mission.id, all[i].copies
+            ));
+        }
+        counts[i] = count;
+    }
+    let mut table = Vec::new();
+    for (mut t, count) in all.into_iter().zip(counts) {
+        if count > 0 {
+            t.copies = count;
+            table.push(t);
+        }
+    }
+    if table.len() > MAX_TYPES {
+        return err(format!(
+            "mission `{}` uses {} wire types, at most {MAX_TYPES} are supported",
+            mission.id,
+            table.len()
+        ));
+    }
+    if !table.iter().any(|t| t.must_cut()) {
+        return err(format!("mission `{}` has no wire to cut", mission.id));
+    }
+    Ok(table)
+}
+
+/// Resolves the `sequence` of `mission` against the wire `table`: one list of
+/// wire ids per group.
+pub fn resolve_sequence(
+    table: &[WireType],
+    mission: &Mission,
+) -> Result<Vec<Vec<usize>>, DataError> {
+    let mut seen = vec![false; table.len()];
+    let mut groups = Vec::new();
+    for group in &mission.rules.sequence {
+        let mut ids = Vec::new();
+        for entry in group {
+            let key = entry.key();
+            let Some(id) = table.iter().position(|t| t.key == key) else {
+                return err(format!(
+                    "mission `{}`: `sequence` names `{key}`, which is not in play",
+                    mission.id
+                ));
+            };
+            if table[id].ends_game_on_cut {
+                return err(format!(
+                    "mission `{}`: `sequence` names `{key}`, which is never cut",
+                    mission.id
+                ));
+            }
+            if std::mem::replace(&mut seen[id], true) {
+                return err(format!(
+                    "mission `{}`: `sequence` names `{key}` twice",
+                    mission.id
+                ));
+            }
+            ids.push(id);
+        }
+        groups.push(ids);
+    }
+    Ok(groups)
+}
+
+/// What an equipment card does. Cards are held by the team; each use spends
+/// one of the card's `uses`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Effect {
+    /// Free action: the table learns the residue of the number of one face
+    /// down wire of another player modulo `modulus` (2 = odd or even). A wire
+    /// without a number has no residue, which the table learns as well.
+    RevealParity {
+        #[serde(default = "two")]
+        modulus: u32,
+    },
+    /// Free action: the table learns whether face-down wire A sorts below wire
+    /// B (`or_equal`: below or equal).
+    Compare {
+        #[serde(default)]
+        or_equal: bool,
+    },
+    /// Main action: one guess names two types the actor holds; it is a hit if
+    /// the wire is either of them.
+    DoubleGuess {},
+    /// Passive: a wrong guess does not advance the failure counter (a game
+    /// ending wire is not absorbed). Each absorbed failure spends one use.
+    AbsorbFailure {},
+    /// Free action: two players swap one face-down wire each, blindly; both
+    /// rows are sorted again.
+    SwapWires {},
+    /// Free action: the actor secretly sees one face-down wire of another
+    /// player.
+    Peek {},
+}
+
+fn two() -> u32 {
+    2
+}
+
+/// One equipment card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Equipment {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// How many times the card can be used in a game.
+    pub uses: u32,
+    pub effect: Effect,
+}
+
+/// A list of equipment cards: `{"equipment": [...]}` (a bare array is
+/// accepted too).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EquipmentSet {
+    pub equipment: Vec<Equipment>,
+}
+
+impl EquipmentSet {
+    /// The built-in example cards (`data/equipment.json`).
+    pub fn builtin() -> EquipmentSet {
+        EquipmentSet::from_json(EQUIPMENT_JSON).expect("built-in equipment.json is valid")
+    }
+
+    /// Parses and validates an equipment file.
+    pub fn from_json(json: &str) -> Result<EquipmentSet, DataError> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|e| DataError(format!("equipment: {e}")))?;
+        let value = if value.is_array() {
+            serde_json::json!({ "equipment": value })
+        } else {
+            value
+        };
+        let set: EquipmentSet =
+            serde_json::from_value(value).map_err(|e| DataError(format!("equipment: {e}")))?;
+        set.validate()?;
+        Ok(set)
+    }
+
+    fn validate(&self) -> Result<(), DataError> {
+        for (i, c) in self.equipment.iter().enumerate() {
+            if c.id.is_empty() {
+                return err(format!("equipment: card #{i} has an empty id"));
+            }
+            if self.equipment[..i].iter().any(|o| o.id == c.id) {
+                return err(format!("equipment: duplicate card id `{}`", c.id));
+            }
+            if c.uses == 0 {
+                return err(format!("equipment: `{}` needs at least 1 use", c.id));
+            }
+            if let Effect::RevealParity { modulus } = c.effect {
+                if modulus < 2 {
+                    return err(format!("equipment: `{}` needs modulus >= 2", c.id));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Card by id.
+    pub fn get(&self, id: &str) -> Option<&Equipment> {
+        self.equipment.iter().find(|c| c.id == id)
+    }
+
+    /// The cards with these ids, in this order.
+    pub fn pick<S: AsRef<str>>(&self, ids: &[S]) -> Result<Vec<Equipment>, DataError> {
+        ids.iter()
+            .map(|id| {
+                self.get(id.as_ref())
+                    .cloned()
+                    .ok_or_else(|| DataError(format!("unknown equipment `{}`", id.as_ref())))
+            })
+            .collect()
+    }
+}

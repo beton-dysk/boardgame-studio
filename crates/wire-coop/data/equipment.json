@@ -1,0 +1,28 @@
+{
+  "equipment": [
+    {
+      "id": "example-parity-probe",
+      "description": "Example card: the table learns whether one face-down wire of another player is odd or even.",
+      "uses": 2,
+      "effect": {"type": "reveal_parity", "modulus": 2}
+    },
+    {
+      "id": "example-twin-guess",
+      "description": "Example card: one guess may name two values you hold; it hits if the wire is either of them.",
+      "uses": 1,
+      "effect": {"type": "double_guess"}
+    },
+    {
+      "id": "example-safety-fuse",
+      "description": "Example card: a wrong guess does not advance the failure counter (once per use).",
+      "uses": 1,
+      "effect": {"type": "absorb_failure"}
+    },
+    {
+      "id": "example-spyglass",
+      "description": "Example card: the active player secretly looks at one face-down wire of another player.",
+      "uses": 2,
+      "effect": {"type": "peek"}
+    }
+  ]
+}
