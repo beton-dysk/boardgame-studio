@@ -1,0 +1,387 @@
+/* Game tabs and the wire-coop ("Kable") screens. Colours come from style.css. */
+
+/* ---- Game tabs ---- */
+
+nav.tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 12px 0;
+  overflow-x: auto;
+}
+
+a.tab {
+  flex: 1 1 0;
+  text-align: center;
+  text-decoration: none;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid #3a3543;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+a.tab.active {
+  color: #241a05;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* ---- Lobby ---- */
+
+.mission-desc {
+  margin: -4px 0 8px;
+}
+
+.equip-opt {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: var(--panel-2);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 6px;
+}
+
+.equip-opt input {
+  margin-top: 4px;
+}
+
+.room-settings {
+  margin: 4px 0;
+}
+
+/* ---- Table ---- */
+
+main.wire section {
+  background: var(--panel);
+  border-radius: 14px;
+  padding: 12px;
+}
+
+main.wire h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+section.w-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-left: 4px solid #4a4456;
+}
+
+section.w-status.your-turn {
+  border-left-color: var(--accent);
+}
+
+.w-failures {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.w-pips {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.w-pip {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #6a6376;
+}
+
+.w-pip.on {
+  background: var(--warn);
+  border-color: var(--warn);
+}
+
+main.wire section.w-end {
+  text-align: center;
+  border: 2px solid #4a4456;
+}
+
+main.wire section.w-end.won {
+  border-color: var(--ok);
+}
+
+main.wire section.w-end.lost {
+  border-color: var(--warn);
+}
+
+section.w-end h2 {
+  margin: 0 0 6px;
+}
+
+section.w-end button {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.w-eq-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.w-eq {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  align-items: center;
+  background: var(--panel-2);
+  border-radius: 10px;
+  padding: 8px 10px;
+  border: 2px solid transparent;
+}
+
+.w-eq small {
+  grid-column: 1 / 2;
+}
+
+.w-eq button {
+  grid-column: 2 / 3;
+  grid-row: 1 / 3;
+}
+
+.w-eq.active {
+  border-color: var(--accent);
+}
+
+.w-eq.spent {
+  opacity: 0.5;
+}
+
+.w-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+main.wire section.w-row {
+  background: var(--panel-2);
+  padding: 10px;
+  border: 2px solid transparent;
+}
+
+main.wire section.w-row.mine {
+  background: #2f2b3a;
+}
+
+main.wire section.w-row.active {
+  border-color: var(--accent);
+}
+
+.w-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.w-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.badge.turn {
+  background: var(--accent);
+  color: #241a05;
+}
+
+.w-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* A wire: a numbered tile. The colour comes from the value, the number is always there. */
+.w-tile {
+  --hue: 210;
+  position: relative;
+  width: 38px;
+  height: 52px;
+  padding: 0;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: hsl(var(--hue) 55% 36%);
+  font-weight: 800;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.w-tile .w-face {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.w-tile small {
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.w-tile.k-hazard {
+  background: #7d1f1f;
+  border-color: #e0703a;
+}
+
+.w-tile.k-neutral {
+  background: #565263;
+}
+
+.w-tile.down {
+  background: repeating-linear-gradient(135deg, #3d3848 0 6px, #2e2a38 6px 12px);
+  border-color: #514b5c;
+}
+
+.w-tile.cut {
+  opacity: 0.45;
+  filter: saturate(0.5);
+}
+
+.w-tile.cut::after {
+  content: '✂';
+  position: absolute;
+  right: -2px;
+  top: -6px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+/* An info token: the wire is known to everybody. */
+.w-tile.marked {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
+.w-tile.marked::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--panel-2);
+}
+
+/* A wire only I have seen (a peek). */
+.w-tile.peeked {
+  border-color: #6fb7ff;
+  border-style: dotted;
+}
+
+.w-tile.peeked::after {
+  content: '👁';
+  position: absolute;
+  right: -3px;
+  top: -7px;
+  font-size: 11px;
+}
+
+button.w-tile.pick {
+  cursor: pointer;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(242, 184, 75, 0.35);
+}
+
+.w-tile.sel {
+  outline: 3px solid #fff;
+  outline-offset: 1px;
+}
+
+main.wire section.w-action {
+  position: sticky;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  z-index: 6;
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+main.wire section.w-action.mine {
+  border: 2px solid var(--accent);
+}
+
+main.wire section.w-action.idle {
+  box-shadow: none;
+  position: static;
+  padding: 8px 12px;
+}
+
+.w-action p {
+  margin: 0;
+}
+
+.w-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.w-solo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.w-val.dim {
+  opacity: 0.4;
+}
+
+.w-action button.primary {
+  margin-top: 0;
+}
+
+.w-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+.w-log-list li {
+  padding: 5px 0;
+  border-bottom: 1px solid #3a3543;
+}
+
+.w-log-list li.hit,
+.w-log-list li.ev-solo_cut {
+  color: var(--ok);
+}
+
+.w-log-list li.miss {
+  color: #ff8f7a;
+}
+
+.w-rules ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.w-rules summary {
+  cursor: pointer;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
