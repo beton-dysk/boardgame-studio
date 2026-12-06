@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Spot, WireLogEvent, WireSlot, WireView } from './types';
-import { buildStands, logText, orientOf, seatPlaces, tableZones, type TextCtx } from './wire';
+import { buildStands, logText, markOf, type TextCtx } from './wire';
 import {
   FAILURES_ID,
   diffViews,
@@ -53,39 +53,56 @@ function view(over: Partial<WireView> = {}): WireView {
   };
 }
 
-describe('the table seen from above', () => {
-  it('seats the others clockwise from my left', () => {
-    expect(seatPlaces(2, 0)).toEqual(['bottom', 'top']);
-    expect(seatPlaces(3, 0)).toEqual(['bottom', 'left', 'right']);
-    expect(seatPlaces(4, 0)).toEqual(['bottom', 'left', 'top', 'right']);
-    expect(seatPlaces(5, 0)).toEqual(['bottom', 'left', 'top', 'top', 'right']);
+describe('mark slots', () => {
+  it('keeps the token of a wire in its slot after the wire is cut', () => {
+    const v = view({
+      stands: [
+        [
+          { state: 'cut', wire: 'number:5', mark: { wire: 'number:5', exact: true } },
+          { state: 'hidden', wire: 'number:9', mark: null },
+        ],
+        [{ state: 'marked', wire: 'number:6', mark: { wire: 'number:6', exact: true } }],
+        [],
+        [],
+      ],
+    });
+    const [mine, other] = buildStands(v, (s) => names[s]);
+    expect(mine.slots[0].state).toBe('cut');
+    expect(mine.slots[0].mark).toEqual({ key: 'number:5', value: 5, fuzzy: false, differs: false });
+    expect(mine.slots[1].mark).toBeNull();
+    expect(other.slots[0].mark?.value).toBe(6);
   });
 
-  it('puts me at the bottom whatever my seat is', () => {
-    expect(seatPlaces(4, 2)).toEqual(['top', 'right', 'bottom', 'left']);
-    expect(seatPlaces(2, 1)).toEqual(['top', 'bottom']);
+  it('shows what the token says even when it differs from my own wire', () => {
+    const v = view({
+      rules: { ...view().rules, mark_value: 'adjacent' },
+      stands: [
+        [{ state: 'marked', wire: 'number:2', mark: { wire: 'number:3', exact: false } }],
+        [{ state: 'marked', wire: null, mark: { wire: 'number:3', exact: false } }],
+        [],
+        [],
+      ],
+    });
+    const [mine, other] = buildStands(v, (s) => names[s]);
+    expect(mine.slots[0].mark).toEqual({ key: 'number:3', value: 3, fuzzy: true, differs: true });
+    // Others see the same token but never the wire.
+    expect(other.slots[0].wire).toBeNull();
+    expect(other.slots[0].mark).toEqual({ key: 'number:3', value: 3, fuzzy: true, differs: false });
   });
 
-  it("turns every seat's wires to face the centre", () => {
-    expect(orientOf('bottom')).toBe('up');
-    expect(orientOf('top')).toBe('down');
-    expect(orientOf('left')).toBe('right');
-    expect(orientOf('right')).toBe('left');
+  it('falls back to the wire of a marked slot for a server without marks', () => {
+    expect(markOf({ state: 'marked', wire: 'number:7' }, false)?.value).toBe(7);
+    expect(markOf({ state: 'hidden', wire: 'number:7' }, true)).toBeNull();
+    expect(markOf({ state: 'marked', wire: 'hazard:6.5', mark: { wire: 'hazard:6.5', exact: true } }, false)?.value).toBeNull();
   });
+});
 
-  it('groups the stands by the seat of their owner; both of my stands are in front of me', () => {
-    const zones = tableZones(buildStands(view(), (s) => names[s]), 3, 0);
-    expect(zones.bottom.map((s) => s.stand)).toEqual([0, 3]);
-    expect(zones.left.map((s) => s.stand)).toEqual([1]);
-    expect(zones.right.map((s) => s.stand)).toEqual([2]);
-    expect(zones.top).toEqual([]);
-  });
-
-  it('keeps the two stands of one seat together at the top (2 players)', () => {
-    const v = view({ owners: [0, 1, 0, 1], announced: [false, false] });
-    const zones = tableZones(buildStands(v, (s) => names[s]), 2, 0);
-    expect(zones.bottom.map((s) => s.stand)).toEqual([0, 2]);
-    expect(zones.top.map((s) => s.stand)).toEqual([1, 3]);
+describe('wires', () => {
+  it('draws the token in the mark slot and not on the wire', () => {
+    const onWire = wireSvg({ key: 'number:7', state: 'marked', mine: true });
+    const inSlot = wireSvg({ key: 'number:7', state: 'marked', mine: true, inSlot: true });
+    expect(onWire).toContain('#f2b84b');
+    expect(inSlot).not.toContain('#f2b84b');
   });
 
   it('draws a wire turned to a side with its labels upright', () => {
@@ -196,5 +213,38 @@ describe('animations: what changed between two views', () => {
     expect(out).toContainEqual({ kind: 'card', id: 'helper-0' });
     expect(out).toContainEqual({ kind: 'card', id: 'eq-spy' });
     expect(out.filter((e) => e.kind === 'point').map((e) => e.id)).toEqual(['w-1-0', 'w-1-1']);
+  });
+});
+
+describe('animations of the track and the cards', () => {
+  const track = (cut1: number, cut2: number) => ({
+    numbers: [
+      { value: 1, total: 4, cut: cut1 },
+      { value: 2, total: 4, cut: cut2 },
+    ],
+    specials: [],
+  });
+
+  it('places a green token when a value gets two cuts and again when all are cut', () => {
+    const before = view({ track: track(0, 0) });
+    const two = diffViews(snapshot(before), view({ track: track(2, 0) }));
+    expect(two).toContainEqual({ kind: 'place', id: 'trk-tok-number-1' });
+    const all = diffViews(snapshot(view({ track: track(2, 0) })), view({ track: track(4, 0) }));
+    expect(all).toContainEqual({ kind: 'place', id: 'trk-tok-number-1' });
+    // Nothing is placed for a value that did not change.
+    expect(diffViews(snapshot(view({ track: track(2, 0) })), view({ track: track(2, 1) })).filter((e) => e.kind === 'place')).toEqual([]);
+  });
+
+  it('flips a helper card that was used and unlocks an equipment card', () => {
+    const before = view({
+      equipment: [{ id: 'spy', description: '', uses: 2, uses_left: 2, effect: { type: 'peek' }, unlocked: false, unlock: { cut: { value: 1, count: 2 } }, progress: { have: 1, need: 2 } }],
+    });
+    const after = view({
+      helpers: [{ ...before.helpers[0], used: true, uses_left: 0 }],
+      equipment: [{ ...before.equipment[0], unlocked: true, progress: { have: 2, need: 2 } }],
+    });
+    const out = diffViews(snapshot(before), after);
+    expect(out).toContainEqual({ kind: 'flip', id: 'helper-0' });
+    expect(out).toContainEqual({ kind: 'unlock', id: 'eq-spy' });
   });
 });

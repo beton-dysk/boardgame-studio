@@ -9,6 +9,7 @@ import type {
   WireEquipment,
   WireKey,
   WireLogEvent,
+  WireMark,
   WireMove,
   WireOutcome,
   WireSlot,
@@ -74,6 +75,32 @@ export interface SlotModel {
   secret: boolean;
   /** Another seat's wire that I peeked at. */
   peeked: boolean;
+  /** The token in the mark slot in front of the wire (it stays after the cut), or null. */
+  mark: SlotMark | null;
+}
+
+/** A token in a mark slot: the value it shows, whether that is the wire's own value. */
+export interface SlotMark {
+  key: WireKey;
+  /** The number on the token, or null for a token without a number. */
+  value: number | null;
+  /** The token may be one off (mission rule `adjacent`). */
+  fuzzy: boolean;
+  /** I know my own wire and it differs from what the token shows. */
+  differs: boolean;
+}
+
+/** The mark of a slot; a server without `mark` still has a token on a `marked` wire. */
+export function markOf(slot: { state: string; wire: WireKey | null; mark?: WireMark | null }, mine: boolean): SlotMark | null {
+  const m = slot.mark ?? (slot.state === 'marked' && slot.wire ? { wire: slot.wire, exact: true } : null);
+  if (!m) return null;
+  const face = parseWire(m.wire);
+  return {
+    key: m.wire,
+    value: face.value,
+    fuzzy: !m.exact,
+    differs: mine && slot.wire !== null && slot.wire !== m.wire,
+  };
 }
 
 export interface StandModel {
@@ -104,7 +131,7 @@ export function buildStands(view: WireView, name: (seat: number) => string): Sta
     const slots = row.map((s, slot): SlotModel => {
       const wire = s.wire ? parseWire(s.wire) : null;
       const secret = s.state === 'hidden' && wire !== null;
-      return { stand, slot, state: s.state, wire, mine, secret, peeked: secret && !mine };
+      return { stand, slot, state: s.state, wire, mine, secret, peeked: secret && !mine, mark: markOf(s, mine) };
     });
     const part = count > 1 ? ` ${index}/${count}` : '';
     const title = mine ? `Twój stojak${part}` : count > 1 ? `${name(seat)} · stojak${part}` : name(seat);
@@ -122,50 +149,6 @@ export function buildStands(view: WireView, name: (seat: number) => string): Sta
       uncut: slots.filter((s) => s.state !== 'cut').length,
     };
   });
-}
-
-/** My stands first, then the others by seat starting after me (a seat's stands in order). */
-export function standOrder(stands: StandModel[], me: number, seats: number): StandModel[] {
-  const rank = (s: StandModel) => (s.seat - me + seats) % seats;
-  return [...stands].sort((a, b) => rank(a) - rank(b) || a.stand - b.stand);
-}
-
-// ---- The table seen from above ----
-
-/** Where a seat sits at the table, seen from the viewer's seat (the bottom). */
-export type Place = 'bottom' | 'left' | 'top' | 'right';
-
-/**
- * The place of every seat. The viewer sits at the bottom and the other seats
- * follow clockwise: first the left edge, then the top, then the right edge.
- */
-export function seatPlaces(seats: number, me: number): Place[] {
-  const others = Math.max(0, seats - 1);
-  const ring: Place[] =
-    others <= 1
-      ? ['top']
-      : others === 2
-        ? ['left', 'right']
-        : ['left', ...Array.from({ length: others - 2 }, (): Place => 'top'), 'right'];
-  return Array.from({ length: seats }, (_, seat) => {
-    const r = (seat - me + seats) % seats;
-    return r === 0 ? 'bottom' : ring[r - 1];
-  });
-}
-
-/** Which way a wire's terminal points for a seat at `place` (see `Orient` in wire-svg.ts). */
-export function orientOf(place: Place): 'up' | 'down' | 'left' | 'right' {
-  return place === 'bottom' ? 'up' : place === 'top' ? 'down' : place === 'left' ? 'right' : 'left';
-}
-
-/** The stands grouped by the place of their owner, in stand order inside a place. */
-export function tableZones(stands: StandModel[], seats: number, me: number): Record<Place, StandModel[]> {
-  const places = seatPlaces(seats, me);
-  const zones: Record<Place, StandModel[]> = { top: [], left: [], right: [], bottom: [] };
-  for (const s of [...stands].sort((a, b) => a.stand - b.stand)) zones[places[s.seat] ?? 'top'].push(s);
-  // Seats go clockwise: along the top edge from the left corner to the right one.
-  zones.top.sort((a, b) => ((a.seat - me + seats) % seats) - ((b.seat - me + seats) % seats) || a.stand - b.stand);
-  return zones;
 }
 
 // ---- Setup marks: the token pool ----
@@ -556,27 +539,27 @@ export function turnText(view: WireView, ctx: TextCtx): string {
 /** What the sticky bar tells me to do next while I build a move. */
 export function stepHint(ui: WireUi, legal: WireMove[], equipment: WireEquipment[]): string {
   const step = nextStep(ui, legal);
-  if (isMarking(legal)) return 'Oznacz jeden swój kabel: dotknij go, aby położyć na nim żeton z jego wartością.';
+  if (isMarking(legal)) return 'Oznacz jeden swój kabel: dotknij go.';
   const mode = ui.mode;
   const eq = mode.type === 'equip' ? equipment.find((e) => e.id === mode.id) : undefined;
   const card = eq ? `Karta „${equipmentName(eq)}”: ` : '';
-  if (mode.type === 'announce') return 'Dotknij swojego kabla, który chcesz ujawnić wszystkim.';
+  if (mode.type === 'announce') return 'Dotknij swojego kabla do ujawnienia.';
   if (mode.type === 'detector') {
-    if (step === 'target') return `Podwójny wykrywacz: dotknij dwóch zakrytych kabli na jednym cudzym stojaku (${ui.picks.length}/2).`;
-    if (step === 'own') return 'Teraz dotknij swojego kabla: jego wartość to Twój strzał.';
-    return 'Sprawdź wybór i potwierdź.';
+    if (step === 'target') return `Wykrywacz: dwa zakryte kable z jednego stojaka (${ui.picks.length}/2).`;
+    if (step === 'own') return 'Teraz swój kabel: jego wartość to strzał.';
+    return 'Potwierdź wybór.';
   }
   const plan = eq ? equipmentPlan(eq.effect) : null;
-  if (plan === 'pair') return `${card}dotknij dwóch zakrytych kabli (${ui.picks.length}/2).`;
-  if (plan === 'target') return `${card}dotknij zakrytego kabla innego gracza.`;
+  if (plan === 'pair') return `${card}dwa zakryte kable (${ui.picks.length}/2).`;
+  if (plan === 'target') return `${card}cudzy zakryty kabel.`;
   if (plan === 'double') {
-    if (step === 'target') return `${card}dotknij zakrytego kabla innego gracza.`;
-    if (step === 'own') return `${card}dotknij dwóch swoich kabli o różnych wartościach (${ui.owns.length}/2).`;
-    return 'Sprawdź wybór i potwierdź.';
+    if (step === 'target') return `${card}cudzy zakryty kabel.`;
+    if (step === 'own') return `${card}dwa swoje kable o różnych wartościach (${ui.owns.length}/2).`;
+    return 'Potwierdź wybór.';
   }
-  if (step === 'target') return 'Twój ruch: dotknij zakrytego kabla innego gracza, aby go wskazać.';
-  if (step === 'own') return 'Teraz dotknij swojego kabla: jego wartość to Twój strzał. Wybierasz od razu, żeby nikt nie wyczytał nic z Twojego wahania.';
-  return 'Sprawdź wybór i potwierdź.';
+  if (step === 'target') return 'Dotknij cudzego zakrytego kabla.';
+  if (step === 'own') return 'Teraz swój kabel: jego wartość to strzał.';
+  return 'Potwierdź wybór.';
 }
 
 /** Short Polish notes on the mission rules in effect, for the rules panel. */

@@ -543,6 +543,8 @@ function roomView(r: RoomState): HTMLElement {
   } else if (isWireState(r.state)) {
     const v = r.state.view;
     const title = v.outcome ? 'Koniec gry' : `Kable · akcja ${v.turn + 1}`;
+    // Like civ-draft, the Kable table fills the screen on wide screens (no page scroll).
+    page.classList.add('table-mode');
     page.append(header(title, dot, 'wire-coop'), renderWireTable(wireTableCtx(r, r.state)));
   } else {
     const ctx: TableCtx = {
