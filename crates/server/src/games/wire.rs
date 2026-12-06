@@ -4,9 +4,11 @@
 //! Wire types are named by their key (`"number:5"`, `"hazard:6.5"`) and
 //! equipment cards by their id, so clients never depend on table positions.
 //! Every `state` is built from the engine [`View`] of the receiving seat: the
-//! other rows only show what is public (info tokens, cut wires) plus the
-//! wires that seat peeked at. Bots move one action at a time, so a bot turn
-//! with free actions shows up as several log entries.
+//! other stands only show what is public (info tokens, cut wires) plus the
+//! wires that seat peeked at. Places are `{"stand", "slot"}`; `owners` maps a
+//! stand to its seat (there are always four stands, five with five players).
+//! Bots move one action at a time, so a bot turn with free actions shows up
+//! as several log entries.
 
 use super::{Match, WireSetup, WIRE_COOP};
 use crate::protocol::ErrorCode;
@@ -17,8 +19,8 @@ use serde_json::{json, Value};
 use std::any::Any;
 use wire_coop::data::DEFAULT_MISSION;
 use wire_coop::{
-    Action, Config, DeductionAgent, Equipment, EquipmentSet, Event, MissionSet, Outcome, SlotRef,
-    View, WireCoop, WireError, WireType,
+    Action, Config, DeductionAgent, Equipment, EquipmentSet, Event, HelperSet, MissionSet, Outcome,
+    SlotRef, View, WireCoop, WireError, WireType,
 };
 
 /// Log entries sent in a `state` (the newest ones).
@@ -95,10 +97,14 @@ pub fn describe() -> Value {
                 .iter()
                 .map(|m| json!({
                     "id": m.id,
+                    "number": m.number,
+                    "title": m.title,
+                    "card": m.card,
                     "description": m.description,
                     "players": {"min": m.players.min, "max": m.players.max},
                 }))
                 .collect::<Vec<_>>(),
+            "helpers": HelperSet::builtin().helpers,
             "equipment": EquipmentSet::builtin()
                 .equipment
                 .iter()
@@ -113,17 +119,17 @@ pub fn describe() -> Value {
     })
 }
 
-/// A place in a row: `{"seat": 1, "slot": 3}`.
+/// A place on the stands: `{"stand": 1, "slot": 3}`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Spot {
-    seat: PlayerId,
+    stand: usize,
     slot: usize,
 }
 
 impl From<SlotRef> for Spot {
     fn from(r: SlotRef) -> Self {
         Spot {
-            seat: r.player,
+            stand: r.stand,
             slot: r.slot,
         }
     }
@@ -132,51 +138,45 @@ impl From<SlotRef> for Spot {
 impl From<Spot> for SlotRef {
     fn from(s: Spot) -> Self {
         SlotRef {
-            player: s.seat,
+            stand: s.stand,
             slot: s.slot,
         }
     }
 }
 
 /// Client-friendly form of a wire-coop [`Action`]: wires by key, equipment
-/// by id.
+/// by id. `target` and `own` are places on the stands; `own` is always one
+/// of the actor's own wires.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Move {
-    /// Point at a wire of another seat and name a wire type you hold.
-    Guess {
-        target: PlayerId,
-        slot: usize,
-        wire: String,
-    },
+    /// Setup: put a public info token on one of your own wires.
+    Mark { own: Spot },
+    /// Point at a wire on a stand of another seat and name one of your own
+    /// wires (its type is the guess).
+    Guess { target: Spot, own: Spot },
     /// Cut every remaining copy of a wire type that you hold alone.
     SoloCut { wire: String },
-    /// Equipment: name two wire types in one guess.
+    /// Equipment: name two own wires of different types in one guess.
     DoubleGuess {
         equipment: String,
-        target: PlayerId,
-        slot: usize,
-        wire: String,
-        other: String,
+        target: Spot,
+        own: Spot,
+        other: Spot,
     },
-    /// Mission rule: place a public info token on one of your own wires.
-    Announce { slot: usize },
+    /// Helper: point at two wires on one stand and name one own wire.
+    DoubleDetector { a: Spot, b: Spot, own: Spot },
+    /// Mission rule: announce one of your own wires (it gets a public info
+    /// token when the pool allows).
+    Announce { own: Spot },
     /// Equipment: odd or even (more generally the residue) of a wire.
-    RevealParity {
-        equipment: String,
-        target: PlayerId,
-        slot: usize,
-    },
+    RevealParity { equipment: String, target: Spot },
     /// Equipment: is wire `a` below wire `b`?
     Compare { equipment: String, a: Spot, b: Spot },
     /// Equipment: two seats blindly swap one wire each.
     SwapWires { equipment: String, a: Spot, b: Spot },
     /// Equipment: secretly look at a wire of another seat.
-    Peek {
-        equipment: String,
-        target: PlayerId,
-        slot: usize,
-    },
+    Peek { equipment: String, target: Spot },
 }
 
 /// Names of the wire types and equipment cards of one game.
@@ -212,10 +212,10 @@ impl Names<'_> {
 
     fn action(&self, mv: &Move) -> Result<Action, RoomError> {
         Ok(match mv {
-            Move::Guess { target, slot, wire } => Action::Guess {
-                target: *target,
-                slot: *slot,
-                wire: self.wire(wire)?,
+            Move::Mark { own } => Action::Mark { own: (*own).into() },
+            Move::Guess { target, own } => Action::Guess {
+                target: (*target).into(),
+                own: (*own).into(),
             },
             Move::SoloCut { wire } => Action::SoloCut {
                 wire: self.wire(wire)?,
@@ -223,25 +223,23 @@ impl Names<'_> {
             Move::DoubleGuess {
                 equipment,
                 target,
-                slot,
-                wire,
+                own,
                 other,
             } => Action::DoubleGuess {
                 card: self.card(equipment)?,
-                target: *target,
-                slot: *slot,
-                wire: self.wire(wire)?,
-                other: self.wire(other)?,
+                target: (*target).into(),
+                own: (*own).into(),
+                other: (*other).into(),
             },
-            Move::Announce { slot } => Action::Announce { slot: *slot },
-            Move::RevealParity {
-                equipment,
-                target,
-                slot,
-            } => Action::RevealParity {
+            Move::DoubleDetector { a, b, own } => Action::DoubleDetector {
+                a: (*a).into(),
+                b: (*b).into(),
+                own: (*own).into(),
+            },
+            Move::Announce { own } => Action::Announce { own: (*own).into() },
+            Move::RevealParity { equipment, target } => Action::RevealParity {
                 card: self.card(equipment)?,
-                target: *target,
-                slot: *slot,
+                target: (*target).into(),
             },
             Move::Compare { equipment, a, b } => Action::Compare {
                 card: self.card(equipment)?,
@@ -253,14 +251,9 @@ impl Names<'_> {
                 a: (*a).into(),
                 b: (*b).into(),
             },
-            Move::Peek {
-                equipment,
-                target,
-                slot,
-            } => Action::Peek {
+            Move::Peek { equipment, target } => Action::Peek {
                 card: self.card(equipment)?,
-                target: *target,
-                slot: *slot,
+                target: (*target).into(),
             },
         })
     }
@@ -269,38 +262,32 @@ impl Names<'_> {
         let wire = |w| self.key(w).to_string();
         let card = |c| self.id(c).to_string();
         match action {
-            Action::Guess {
-                target,
-                slot,
-                wire: w,
-            } => Move::Guess {
-                target,
-                slot,
-                wire: wire(w),
+            Action::Mark { own } => Move::Mark { own: own.into() },
+            Action::Guess { target, own } => Move::Guess {
+                target: target.into(),
+                own: own.into(),
             },
             Action::SoloCut { wire: w } => Move::SoloCut { wire: wire(w) },
             Action::DoubleGuess {
                 card: c,
                 target,
-                slot,
-                wire: w,
+                own,
                 other,
             } => Move::DoubleGuess {
                 equipment: card(c),
-                target,
-                slot,
-                wire: wire(w),
-                other: wire(other),
+                target: target.into(),
+                own: own.into(),
+                other: other.into(),
             },
-            Action::Announce { slot } => Move::Announce { slot },
-            Action::RevealParity {
-                card: c,
-                target,
-                slot,
-            } => Move::RevealParity {
+            Action::DoubleDetector { a, b, own } => Move::DoubleDetector {
+                a: a.into(),
+                b: b.into(),
+                own: own.into(),
+            },
+            Action::Announce { own } => Move::Announce { own: own.into() },
+            Action::RevealParity { card: c, target } => Move::RevealParity {
                 equipment: card(c),
-                target,
-                slot,
+                target: target.into(),
             },
             Action::Compare { card: c, a, b } => Move::Compare {
                 equipment: card(c),
@@ -312,14 +299,9 @@ impl Names<'_> {
                 a: a.into(),
                 b: b.into(),
             },
-            Action::Peek {
-                card: c,
-                target,
-                slot,
-            } => Move::Peek {
+            Action::Peek { card: c, target } => Move::Peek {
                 equipment: card(c),
-                target,
-                slot,
+                target: target.into(),
             },
         }
     }
@@ -327,17 +309,21 @@ impl Names<'_> {
     /// A public log entry. `n` is its position in the whole log.
     fn event(&self, n: usize, event: &Event) -> Value {
         let keys = |w: [usize; 2]| [self.key(w[0]), self.key(w[1])];
-        let spot = |r: SlotRef| json!({"seat": r.player, "slot": r.slot});
+        let spot = |r: SlotRef| json!({"stand": r.stand, "slot": r.slot});
         let mut v = match *event {
+            Event::Mark { actor, own, wire } => json!({
+                "type": "mark", "actor": actor, "own": spot(own), "wire": self.key(wire),
+            }),
             Event::Guess {
                 actor,
                 target,
-                slot,
+                own,
                 wire,
                 hit,
+                no_token,
             } => json!({
-                "type": "guess", "actor": actor, "target": target, "slot": slot,
-                "wire": wire.map(|w| self.key(w)), "hit": hit,
+                "type": "guess", "actor": actor, "target": spot(target), "own": spot(own),
+                "wire": wire.map(|w| self.key(w)), "hit": hit, "no_token": no_token,
             }),
             Event::SoloCut { actor, wire, count } => json!({
                 "type": "solo_cut", "actor": actor, "wire": self.key(wire), "count": count,
@@ -345,27 +331,43 @@ impl Names<'_> {
             Event::DoubleGuess {
                 actor,
                 target,
-                slot,
+                own,
                 wires,
                 hit,
                 cut,
+                no_token,
             } => json!({
-                "type": "double_guess", "actor": actor, "target": target, "slot": slot,
+                "type": "double_guess", "actor": actor, "target": spot(target),
+                "own": [spot(own[0]), spot(own[1])],
                 "wires": wires.map(keys), "hit": hit, "cut": cut.map(|w| self.key(w)),
+                "no_token": no_token,
             }),
-            Event::Announce { actor, slot, wire } => json!({
-                "type": "announce", "actor": actor, "slot": slot, "wire": self.key(wire),
+            Event::DoubleDetector {
+                actor,
+                a,
+                b,
+                own,
+                wire,
+                hit,
+                cut,
+                no_token,
+            } => json!({
+                "type": "double_detector", "actor": actor, "a": spot(a), "b": spot(b),
+                "own": spot(own), "wire": wire.map(|w| self.key(w)), "hit": hit,
+                "cut": cut.map(spot), "no_token": no_token,
+            }),
+            Event::Announce { actor, own, wire } => json!({
+                "type": "announce", "actor": actor, "own": spot(own), "wire": self.key(wire),
             }),
             Event::Parity {
                 actor,
                 card,
                 target,
-                slot,
                 modulus,
                 residue,
             } => json!({
                 "type": "parity", "actor": actor, "equipment": self.id(card),
-                "target": target, "slot": slot, "modulus": modulus, "residue": residue,
+                "target": spot(target), "modulus": modulus, "residue": residue,
             }),
             Event::Compare {
                 actor,
@@ -382,10 +384,9 @@ impl Names<'_> {
                 actor,
                 card,
                 target,
-                slot,
             } => json!({
                 "type": "peek", "actor": actor, "equipment": self.id(card),
-                "target": target, "slot": slot,
+                "target": spot(target),
             }),
             Event::Swap { actor, card, a, b } => json!({
                 "type": "swap", "actor": actor, "equipment": self.id(card),
@@ -452,8 +453,8 @@ impl WireMatch {
             .into_iter()
             .map(|a| names.mv(a))
             .collect();
-        let rows: Vec<Vec<Value>> = view
-            .rows
+        let stands: Vec<Vec<Value>> = view
+            .stands
             .iter()
             .map(|row| {
                 row.iter()
@@ -494,6 +495,25 @@ impl WireMatch {
             .iter()
             .map(|g| g.iter().map(|&w| names.key(w)).collect())
             .collect();
+        let helpers: Vec<Value> = view
+            .helper_of
+            .iter()
+            .zip(&view.helper_used)
+            .map(|(&card, &used)| {
+                let h = &view.helpers[card];
+                json!({
+                    "id": h.id, "name": h.name, "description": h.description,
+                    "effect": h.effect, "used": used,
+                })
+            })
+            .collect();
+        let tokens_left: serde_json::Map<String, Value> = view
+            .wires
+            .iter()
+            .zip(&view.tokens_left)
+            .filter(|(t, _)| t.value.is_some())
+            .map(|(t, &n)| (t.key.clone(), json!(n)))
+            .collect();
         json!({
             "type": "state",
             "step": self.step,
@@ -511,11 +531,17 @@ impl WireMatch {
                     "sequence": sequence,
                     "turn_limit": view.rules.turn_limit,
                     "communication": view.rules.communication,
+                    "setup_marks": view.rules.setup_marks,
+                    "helpers": view.rules.helpers,
                 },
                 "wires": wires,
                 "equipment": equipment,
+                "helpers": helpers,
                 "announced": view.announced,
-                "rows": rows,
+                "marking": view.marking,
+                "tokens_left": tokens_left,
+                "owners": view.owners,
+                "stands": stands,
                 "log": log,
                 "log_len": view.log.len(),
             },
@@ -529,7 +555,7 @@ impl WireMatch {
         let outcome = self.game.outcome?;
         let won = outcome == Outcome::Won;
         let winners: Vec<PlayerId> = if won {
-            (0..self.game.rows.len()).collect()
+            (0..self.game.players).collect()
         } else {
             Vec::new()
         };

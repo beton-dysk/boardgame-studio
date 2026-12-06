@@ -1,5 +1,6 @@
 //! Data formats: the wire registry (`data/wires.json`), missions
-//! (`data/missions.json`) and equipment (`data/equipment.json`).
+//! (`data/missions.json`), equipment (`data/equipment.json`) and helper cards
+//! (`data/helpers.json`).
 //!
 //! All files use string keys, registries and sparse maps, like the data of
 //! `civ-draft`. The engine never looks at names: [`resolve_wires`] turns a
@@ -18,6 +19,8 @@ pub const WIRES_JSON: &str = include_str!("../data/wires.json");
 pub const MISSIONS_JSON: &str = include_str!("../data/missions.json");
 /// Built-in example equipment cards.
 pub const EQUIPMENT_JSON: &str = include_str!("../data/equipment.json");
+/// Built-in helper cards (one per player).
+pub const HELPERS_JSON: &str = include_str!("../data/helpers.json");
 /// Mission used by `Config::default()`.
 pub const DEFAULT_MISSION: &str = "example-basic";
 /// Most wire types in one mission (domains are `u128` bit sets).
@@ -207,6 +210,17 @@ impl Default for Toggles {
 #[serde(deny_unknown_fields)]
 pub struct Mission {
     pub id: String,
+    /// Position of the mission in the campaign (1..n, unique). Missions
+    /// written ad hoc (tests, experiments) may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// Polish title of the mission (user-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Mission card with Polish texts (user-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<MissionCard>,
+    /// English note for developers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub players: PlayerRange,
@@ -223,16 +237,26 @@ pub struct Mission {
     #[serde(default)]
     pub setup: SetupDef,
     /// Rule options (`hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`,
-    /// `communication`).
+    /// `communication`, `setup_marks`, `helpers`).
     #[serde(default)]
     pub rules: RulesDef,
+}
+
+/// The two sides of a mission card, in Polish: `front` is the short setup
+/// (players, wires, special wires, failure limit, what is new), `back` the
+/// full rules of the mission in plain language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissionCard {
+    pub front: String,
+    pub back: String,
 }
 
 /// Setup options of a mission (`setup` object).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetupDef {
-    /// Wires per player that start face up (with a public info token).
+    /// Wires per stand that start face up (with a public info token).
     #[serde(default)]
     pub face_up_start: u32,
 }
@@ -256,7 +280,7 @@ impl SeqEntry {
 }
 
 /// Rule options of a mission (`rules` object); all are optional.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RulesDef {
     /// A wrong guess leaves the pointed-at wire face down (no info token).
@@ -275,6 +299,27 @@ pub struct RulesDef {
     /// Every player may publicly announce one of their wires once per game.
     #[serde(default)]
     pub communication: bool,
+    /// Before the first turn every player marks one own wire with a public
+    /// info token (default on).
+    #[serde(default = "yes")]
+    pub setup_marks: bool,
+    /// Every player gets a helper card with a one-use ability (default on).
+    #[serde(default = "yes")]
+    pub helpers: bool,
+}
+
+impl Default for RulesDef {
+    fn default() -> Self {
+        RulesDef {
+            hidden_tokens: false,
+            sequence: Vec::new(),
+            turn_limit: None,
+            no_solo_cut: false,
+            communication: false,
+            setup_marks: true,
+            helpers: true,
+        }
+    }
 }
 
 impl Mission {
@@ -337,6 +382,37 @@ impl MissionSet {
                     "missions: `{}` has an empty group in `sequence`",
                     m.id
                 ));
+            }
+            if m.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                return err(format!("missions: `{}` has an empty title", m.id));
+            }
+            if m.card
+                .as_ref()
+                .is_some_and(|c| c.front.trim().is_empty() || c.back.trim().is_empty())
+            {
+                return err(format!(
+                    "missions: `{}` needs a non-empty card front and back",
+                    m.id
+                ));
+            }
+            if m.number == Some(0) {
+                return err(format!(
+                    "missions: `{}` has number 0 (numbers start at 1)",
+                    m.id
+                ));
+            }
+            if let Some(n) = m.number {
+                if let Some(prev) = self.missions[..i].iter().rev().find_map(|o| o.number) {
+                    if prev == n {
+                        return err(format!("missions: mission number {n} is used twice"));
+                    }
+                    if prev > n {
+                        return err(format!(
+                            "missions: `{}` (number {n}) is listed after number {prev}; sort the list by number",
+                            m.id
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -469,8 +545,8 @@ pub enum Effect {
         #[serde(default)]
         or_equal: bool,
     },
-    /// Main action: one guess names two types the actor holds; it is a hit if
-    /// the wire is either of them.
+    /// Main action: one guess names two own wires of different types; it is a
+    /// hit if the wire is either type, and the own wire of that type is cut.
     DoubleGuess {},
     /// Passive: a wrong guess does not advance the failure counter (a game
     /// ending wire is not absorbed). Each absorbed failure spends one use.
@@ -562,5 +638,81 @@ impl EquipmentSet {
                     .ok_or_else(|| DataError(format!("unknown equipment `{}`", id.as_ref())))
             })
             .collect()
+    }
+}
+
+/// What a helper card does. Every player holds one helper card; its ability
+/// can be used once per game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HelperEffect {
+    /// Main action, once: point at two uncut wires on one stand of another
+    /// player and name one own wire. It is a hit if either target wire has
+    /// that wire's type: the target with the lower index is cut, and the own
+    /// wire. A miss costs what a normal failed guess costs, applied to the
+    /// first pointed wire.
+    DoubleDetector {},
+}
+
+/// One helper card (Polish name and text, user-facing).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Helper {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub effect: HelperEffect,
+}
+
+/// A list of helper cards: `{"helpers": [...]}` (a bare array is accepted
+/// too).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperSet {
+    pub helpers: Vec<Helper>,
+}
+
+impl HelperSet {
+    /// The built-in helper cards (`data/helpers.json`).
+    pub fn builtin() -> HelperSet {
+        HelperSet::from_json(HELPERS_JSON).expect("built-in helpers.json is valid")
+    }
+
+    /// Parses and validates a helpers file.
+    pub fn from_json(json: &str) -> Result<HelperSet, DataError> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|e| DataError(format!("helpers: {e}")))?;
+        let value = if value.is_array() {
+            serde_json::json!({ "helpers": value })
+        } else {
+            value
+        };
+        let set: HelperSet =
+            serde_json::from_value(value).map_err(|e| DataError(format!("helpers: {e}")))?;
+        set.validate()?;
+        Ok(set)
+    }
+
+    fn validate(&self) -> Result<(), DataError> {
+        for (i, h) in self.helpers.iter().enumerate() {
+            if h.id.is_empty() {
+                return err(format!("helpers: card #{i} has an empty id"));
+            }
+            if self.helpers[..i].iter().any(|o| o.id == h.id) {
+                return err(format!("helpers: duplicate card id `{}`", h.id));
+            }
+            if h.name.trim().is_empty() || h.description.trim().is_empty() {
+                return err(format!(
+                    "helpers: `{}` needs a name and a description",
+                    h.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Card by id.
+    pub fn get(&self, id: &str) -> Option<&Helper> {
+        self.helpers.iter().find(|h| h.id == id)
     }
 }

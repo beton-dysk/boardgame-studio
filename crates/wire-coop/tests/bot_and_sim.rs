@@ -131,6 +131,7 @@ fn user_json_missions_and_equipment_are_simulated() {
         registry,
         mission: missions.get("user-mission").unwrap().clone(),
         equipment: cards.pick(&["user-card", "user-order"]).unwrap(),
+        helpers: wire_coop::HelperSet::builtin().helpers,
     };
     for players in 2..=4 {
         let s = simulate(&cfg, players, 40, 3, AgentKind::Deduction).unwrap();

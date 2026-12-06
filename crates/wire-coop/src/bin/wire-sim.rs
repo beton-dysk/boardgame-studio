@@ -10,7 +10,7 @@
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use wire_coop::data::{EquipmentSet, MissionSet, Registry};
+use wire_coop::data::{EquipmentSet, HelperSet, MissionSet, Registry};
 use wire_coop::sim::{
     compare_players, format_table, game_seed, run_game, summarize, to_csv, AgentKind, GameRecord,
     Summary,
@@ -31,6 +31,7 @@ usage: wire-sim [options]
   --missions-file <path>  load missions from this file instead of the built-in ones
   --wires-file <path>     load the wire registry from this file instead of the built-in one
   --equipment-file <path> load equipment cards from this file instead of the built-in ones
+  --helpers-file <path>   load helper cards from this file instead of the built-in ones
   --threads <n>           worker threads (default: all cores)
   --list                  list the missions and equipment and exit
   --json                  print the summary as JSON (a list with --compare)
@@ -48,6 +49,7 @@ struct Args {
     missions_file: Option<String>,
     wires_file: Option<String>,
     equipment_file: Option<String>,
+    helpers_file: Option<String>,
     threads: Option<usize>,
     list: bool,
     json: bool,
@@ -66,6 +68,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         missions_file: None,
         wires_file: None,
         equipment_file: None,
+        helpers_file: None,
         threads: None,
         list: false,
         json: false,
@@ -96,6 +99,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--missions-file" => args.missions_file = Some(value("--missions-file")?),
             "--wires-file" => args.wires_file = Some(value("--wires-file")?),
             "--equipment-file" => args.equipment_file = Some(value("--equipment-file")?),
+            "--helpers-file" => args.helpers_file = Some(value("--helpers-file")?),
             "--threads" => args.threads = Some(num("--threads", value("--threads")?)? as usize),
             "--list" => args.list = true,
             "--json" => args.json = true,
@@ -173,15 +177,26 @@ fn run(args: Args) -> Result<(), String> {
         Some(path) => EquipmentSet::from_json(&read(path)?).map_err(|e| e.to_string())?,
         None => EquipmentSet::builtin(),
     };
+    let helpers = match &args.helpers_file {
+        Some(path) => HelperSet::from_json(&read(path)?).map_err(|e| e.to_string())?,
+        None => HelperSet::builtin(),
+    }
+    .helpers;
     if args.list {
         for m in &missions.missions {
             println!(
-                "{}\tplayers {}-{}\t{}",
+                "{}\t{}\tplayers {}-{}\t{}\t{}",
+                m.number.map_or(String::new(), |n| n.to_string()),
                 m.id,
                 m.players.min,
                 m.players.max,
+                m.title.as_deref().unwrap_or(""),
                 m.description.as_deref().unwrap_or("")
             );
+        }
+        println!("helpers:");
+        for h in &helpers {
+            println!("{}\t{}", h.id, h.name);
         }
         println!("equipment:");
         for c in &cards.equipment {
@@ -217,6 +232,7 @@ fn run(args: Args) -> Result<(), String> {
                     registry: registry.clone(),
                     mission: m.clone(),
                     equipment: equipment.clone(),
+                    helpers: helpers.clone(),
                 };
                 jobs.push((config, players));
             }
@@ -237,6 +253,7 @@ fn run(args: Args) -> Result<(), String> {
             registry,
             mission,
             equipment,
+            helpers,
         };
         jobs.push((config, args.players.unwrap_or(4)));
     }

@@ -102,6 +102,11 @@ async fn recv_type(ws: &mut Ws, kind: &str) -> Value {
 /// guess that walks through the options.
 fn choose(state: &Value, n: usize) -> Value {
     let legal = state["legal"].as_array().unwrap();
+    // The setup marks come first: one own wire gets a token.
+    let marks: Vec<&Value> = legal.iter().filter(|m| m["kind"] == "mark").collect();
+    if !marks.is_empty() {
+        return marks[n % marks.len()].clone();
+    }
     let free: Vec<&Value> = legal
         .iter()
         .filter(|m| {
@@ -119,24 +124,27 @@ fn choose(state: &Value, n: usize) -> Value {
 }
 
 /// Checks that a `state` shows `seat` only what the engine allows: a wire
-/// value appears for the seat's own row, for cut or marked wires, and for
+/// value appears for the seat's own stands, for cut or marked wires, and for
 /// wires the seat peeked at, and nowhere else. `room` holds the real deal and
 /// must not change while the message is checked.
 fn assert_no_leak(state: &Value, seat: usize, state_room: &server::room::Room) {
     let game = state_room.wire_game().unwrap();
     let view = &state["view"];
     assert_eq!(view["player"], seat);
-    let rows = view["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), game.rows.len());
-    for (p, row) in rows.iter().enumerate() {
-        let real = &game.rows[p];
+    let stands = view["stands"].as_array().unwrap();
+    assert_eq!(stands.len(), game.stands.len());
+    assert_eq!(stands.len(), wire_coop::stand_count(game.players));
+    assert_eq!(view["owners"], json!(game.owners));
+    for (p, row) in stands.iter().enumerate() {
+        let real = &game.stands[p];
         let row = row.as_array().unwrap();
         assert_eq!(row.len(), real.len());
         for (i, slot) in row.iter().enumerate() {
             let shown = slot["wire"].as_str();
             let state = serde_json::to_value(real[i].state).unwrap();
             assert_eq!(slot["state"], state, "state of wire {p}/{i}");
-            let allowed = p == seat || state != "hidden" || game.peeked(seat, p, i);
+            let at = wire_coop::SlotRef { stand: p, slot: i };
+            let allowed = game.owners[p] == seat || state != "hidden" || game.peeked(seat, at);
             match shown {
                 Some(key) => {
                     assert!(allowed, "seat {seat} sees hidden wire {p}/{i} = {key}");
@@ -152,10 +160,14 @@ fn assert_no_leak(state: &Value, seat: usize, state_room: &server::room::Room) {
             assert!(e.get("wire").is_none() && e.get("value").is_none());
         }
     }
-    // Moves never name a seat's own wires as targets.
+    // Moves never point at a stand of the seat itself and always name an
+    // own wire.
     for m in state["legal"].as_array().unwrap() {
         if m["kind"] == "guess" {
-            assert_ne!(m["target"], seat);
+            let target = m["target"]["stand"].as_u64().unwrap() as usize;
+            let own = m["own"]["stand"].as_u64().unwrap() as usize;
+            assert_ne!(game.owners[target], seat);
+            assert_eq!(game.owners[own], seat);
         }
     }
 }
@@ -249,7 +261,7 @@ async fn views_never_leak_hidden_wires_between_two_humans() {
     // Nothing to act on before the start.
     send(
         &mut a,
-        json!({"type": "act", "move": {"kind": "announce", "slot": 0}}),
+        json!({"type": "act", "move": {"kind": "announce", "own": {"stand": 0, "slot": 0}}}),
     )
     .await;
     assert_eq!(recv_type(&mut a, "error").await["code"], "not_running");
@@ -323,7 +335,7 @@ async fn only_the_active_seat_may_act_and_moves_are_checked() {
     send(
         ws_active,
         json!({"type": "act", "move": {"kind": "peek", "equipment": "example-spyglass",
-            "target": 1 - active, "slot": 0}}),
+            "target": {"stand": 1 - active, "slot": 0}}}),
     )
     .await;
     assert_eq!(recv_type(ws_active, "error").await["code"], "bad_request");
@@ -333,10 +345,12 @@ async fn only_the_active_seat_may_act_and_moves_are_checked() {
     )
     .await;
     assert_eq!(recv_type(ws_active, "error").await["code"], "bad_request");
+    // A guess while the setup marks are going on is illegal (and so would be
+    // a target on the actor's own stand).
     send(
         ws_active,
-        json!({"type": "act", "move": {"kind": "guess", "target": active, "slot": 0,
-            "wire": mv["wire"]}}),
+        json!({"type": "act", "move": {"kind": "guess", "target": {"stand": 0, "slot": 0},
+            "own": {"stand": 0, "slot": 0}}}),
     )
     .await;
     assert_eq!(recv_type(ws_active, "error").await["code"], "illegal_move");
@@ -370,16 +384,18 @@ async fn one_human_plays_a_full_game_against_delayed_bots() {
                 let step = m["step"].as_u64().unwrap();
                 steps_seen.insert(step);
                 assert_eq!(m["view"]["player"], 0);
-                // The own row is fully visible, the others are not.
-                let rows = m["view"]["rows"].as_array().unwrap();
-                assert!(rows[0]
+                // The own stands are fully visible, the others are not (four
+                // players hold one stand each).
+                let stands = m["view"]["stands"].as_array().unwrap();
+                assert_eq!(m["view"]["owners"], json!([0, 1, 2, 3]));
+                assert!(stands[0]
                     .as_array()
                     .unwrap()
                     .iter()
                     .all(|s| s["wire"].is_string()));
                 // Another seat's face-down wire is only known after a look
                 // of this seat (`peek` in the log).
-                let known = rows[1..]
+                let known = stands[1..]
                     .iter()
                     .flat_map(|row| row.as_array().unwrap())
                     .filter(|s| s["state"] == "hidden" && s["wire"].is_string())

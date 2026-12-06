@@ -1,26 +1,32 @@
 //! What one player can deduce about the face-down wires of the others.
 //!
-//! A [`Knowledge`] is built from a [`View`]. Every face-down wire of another
-//! seat is a variable with a *domain*: the set of wire types it can still be.
-//! The domains come from
+//! A [`Knowledge`] is built from a [`View`]. Every face-down wire on a stand
+//! of another seat is a variable with a *domain*: the set of wire types it
+//! can still be. Everything is per stand: a seat that holds two stands has
+//! two independent sorted rows. The domains come from
 //!
-//! - the sorted rows: a wire lies between its known neighbours (cut or
+//! - the sorted stands: a wire lies between its known neighbours (cut or
 //!   marked wires) and the wires next to it are not in descending order,
 //! - copy counts: a type with no unseen copy left cannot appear, and when
 //!   the unseen copies of a type equal the number of variables that can take
 //!   it (or that can only be it), they are fixed,
-//! - public claims: whoever failed a guess named a type they hold,
+//! - public claims: a failed guess names an own wire (stand and index) and,
+//!   with `public_claims`, its type. The named wire is thereby known to
+//!   everybody, so it is pinned to that type like a revealed wire,
 //! - public facts of equipment and rules: the parity (residue) of a wire, the
 //!   order of two wires (`compare`), a wire that is not the type named in a
 //!   failed guess that left no token (`hidden_tokens`), and wires peeked at.
-//!   A `swap_wires` re-sorts two rows, so it makes the earlier slot-bound
-//!   facts and claims of those two seats stale: they are dropped.
+//!   A `swap_wires` re-sorts two stands, so it makes the earlier slot-bound
+//!   facts of those two stands stale: they are dropped.
 //!
 //! The domains are exact for what the bot needs most: a guess whose slot has
-//! a single possible type is certain.
+//! a single possible type is certain. A wire pinned by a public claim counts
+//! as known, so the sampler is uniform over the fills of the *remaining*
+//! unseen cards. That differs slightly from the exact dealing odds given the
+//! claim (the pinned copy could have been any of the copies of its type).
 //!
 //! For probabilities, [`Knowledge::chain`] samples full fills consistent with
-//! all constraints. The face-down wires between two known wires of a row (a
+//! all constraints. The face-down wires between two known wires of a stand (a
 //! *gap*) are an unordered bag of cards that is sorted afterwards, so a fill
 //! is a perfect matching of the unseen cards to the places of the gaps, and
 //! the matchings are sampled uniformly with random swaps from a first
@@ -32,11 +38,9 @@
 //! [`Knowledge::fill_ok`] checks a fill against the final domains and the
 //! order facts, and callers draw again when it fails.
 
-use crate::game::{Event, SlotRef, View, WireId};
-use engine::{PlayerId, Rng};
+use crate::game::{Event, SlotRef, StandId, View, WireId};
+use engine::Rng;
 
-/// Tries to place the claims before giving them up.
-const CLAIM_TRIES: usize = 64;
 /// Swap proposals per face-down wire before the first sample.
 const BURN_IN: usize = 40;
 /// Swap proposals per face-down wire between two samples.
@@ -70,20 +74,11 @@ fn highest(mask: u128) -> usize {
     127 - mask.leading_zeros() as usize
 }
 
-/// A face-down wire of another seat.
+/// A face-down wire on a stand of another seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Var {
-    pub player: PlayerId,
+    pub stand: StandId,
     pub slot: usize,
-}
-
-/// A seat holds at least `need` face-down wires of type `wire` that are not
-/// marked yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Claim {
-    pub player: PlayerId,
-    pub wire: WireId,
-    pub need: u32,
 }
 
 /// A public fact bound to slots, as of the moment it was learned.
@@ -101,10 +96,10 @@ enum Fact {
 }
 
 impl Fact {
-    fn touches(&self, player: PlayerId) -> bool {
+    fn touches(&self, stand: StandId) -> bool {
         match *self {
-            Fact::Mask { at, .. } => at.player == player,
-            Fact::Order { a, b, .. } => a.player == player || b.player == player,
+            Fact::Mask { at, .. } => at.stand == stand,
+            Fact::Order { a, b, .. } => a.stand == stand || b.stand == stand,
         }
     }
 }
@@ -127,16 +122,16 @@ struct Le {
 /// What is known about one slot of a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotKnowledge {
-    /// The wire is known (own row, cut or marked).
+    /// The wire is known (own stand, cut, marked, peeked at, or named in a
+    /// public claim).
     Known(WireId),
     /// A face-down wire of another seat: index into [`Knowledge::vars`].
     Unknown(usize),
 }
 
-/// Consecutive face-down wires of one row between two known wires.
+/// Consecutive face-down wires of one stand between two known wires.
 #[derive(Clone, Copy, Debug)]
 struct Gap {
-    player: PlayerId,
     start: usize,
     end: usize,
     lo: usize,
@@ -149,17 +144,19 @@ pub struct Knowledge<'a> {
     pub view: &'a View,
     /// Unseen copies per wire type (to be spread over the variables).
     pub unseen: Vec<u32>,
-    /// Face-down wires of the other seats, by seat then slot.
+    /// Face-down wires on the stands of the other seats, by stand then slot.
     pub vars: Vec<Var>,
     /// Possible wire types per variable, one bit per wire id.
     pub domains: Vec<u128>,
-    pub claims: Vec<Claim>,
     /// False if the view contradicts itself (never for a real game).
     pub consistent: bool,
+    /// The known wire of every slot: what the view shows plus the slots that
+    /// a public fact pins to one type.
+    known: Vec<Vec<Option<WireId>>>,
     /// Variable of each slot (`usize::MAX` for known slots).
     var_of: Vec<Vec<usize>>,
-    /// Variables of each seat: `start..end`.
-    seat_vars: Vec<(usize, usize)>,
+    /// Variables of each stand: `start..end`.
+    stand_vars: Vec<(usize, usize)>,
     gaps: Vec<Gap>,
     gap_of: Vec<usize>,
     /// Types a variable can take as a member of its gap's bag.
@@ -177,13 +174,41 @@ impl<'a> Knowledge<'a> {
         let me = view.player;
         let mut consistent = true;
 
-        let mut seen = vec![0u32; n_types];
-        for row in &view.rows {
-            for s in row {
-                if let Some(w) = s.wire {
-                    seen[w] += 1;
+        // What the view shows, plus the slots that public facts pin to one
+        // type (the own wire named in a failed guess).
+        let facts = replay(view);
+        let mut known: Vec<Vec<Option<WireId>>> = view
+            .stands
+            .iter()
+            .map(|row| row.iter().map(|s| s.wire).collect())
+            .collect();
+        let mut pinned: Vec<Vec<u128>> = view
+            .stands
+            .iter()
+            .map(|row| vec![below(n_types); row.len()])
+            .collect();
+        for fact in &facts {
+            if let Fact::Mask { at, mask } = *fact {
+                if known[at.stand][at.slot].is_none() {
+                    pinned[at.stand][at.slot] &= mask;
                 }
             }
+        }
+        for (st, row) in known.iter_mut().enumerate() {
+            for (i, w) in row.iter_mut().enumerate() {
+                if w.is_none() {
+                    match pinned[st][i].count_ones() {
+                        0 => consistent = false,
+                        1 => *w = Some(lowest(pinned[st][i])),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let mut seen = vec![0u32; n_types];
+        for w in known.iter().flatten().flatten() {
+            seen[*w] += 1;
         }
         let mut unseen = vec![0u32; n_types];
         for (t, wt) in view.wires.iter().enumerate() {
@@ -199,22 +224,22 @@ impl<'a> Knowledge<'a> {
         let mut vars = Vec::new();
         let mut domains = Vec::new();
         let mut var_of = Vec::new();
-        let mut seat_vars = Vec::new();
+        let mut stand_vars = Vec::new();
         let mut gaps: Vec<Gap> = Vec::new();
         let mut gap_of = Vec::new();
-        for (p, row) in view.rows.iter().enumerate() {
+        for (st, row) in known.iter().enumerate() {
             let start = vars.len();
             let mut of = vec![usize::MAX; row.len()];
-            if p != me {
+            if view.owners[st] != me {
                 // Nearest known wire on the right of every slot.
                 let mut right = vec![n_types - 1; row.len() + 1];
                 for i in (0..row.len()).rev() {
-                    right[i] = row[i].wire.unwrap_or(right[i + 1]);
+                    right[i] = row[i].unwrap_or(right[i + 1]);
                 }
                 let mut left = 0;
                 let mut open = false;
-                for (i, s) in row.iter().enumerate() {
-                    match s.wire {
+                for (i, w) in row.iter().enumerate() {
+                    match *w {
                         Some(w) => {
                             left = w;
                             open = false;
@@ -222,7 +247,6 @@ impl<'a> Knowledge<'a> {
                         None => {
                             if !open {
                                 gaps.push(Gap {
-                                    player: p,
                                     start: vars.len(),
                                     end: vars.len(),
                                     lo: left,
@@ -233,13 +257,13 @@ impl<'a> Knowledge<'a> {
                             gaps.last_mut().expect("gap just opened").end += 1;
                             gap_of.push(gaps.len() - 1);
                             of[i] = vars.len();
-                            vars.push(Var { player: p, slot: i });
+                            vars.push(Var { stand: st, slot: i });
                             domains.push(avail & range(left, right[i]));
                         }
                     }
                 }
             }
-            seat_vars.push((start, vars.len()));
+            stand_vars.push((start, vars.len()));
             var_of.push(of);
         }
 
@@ -248,18 +272,16 @@ impl<'a> Knowledge<'a> {
             unseen,
             vars,
             domains,
-            claims: Vec::new(),
             consistent,
+            known,
             var_of,
-            seat_vars,
+            stand_vars,
             gaps,
             gap_of,
             allowed: Vec::new(),
             orders: Vec::new(),
             has_extra: false,
         };
-        let (claims, facts) = replay(view);
-        k.claims = claims;
         k.apply_facts(&facts);
         k.propagate();
         if k.consistent {
@@ -278,12 +300,10 @@ impl<'a> Knowledge<'a> {
 
     /// The operand of a slot: a known wire or its variable.
     fn operand(&self, r: SlotRef) -> Operand {
-        match self.var_of[r.player][r.slot] {
-            usize::MAX => Operand::Known(
-                self.view.rows[r.player][r.slot]
-                    .wire
-                    .expect("known slots have a wire"),
-            ),
+        match self.var_of[r.stand][r.slot] {
+            usize::MAX => {
+                Operand::Known(self.known[r.stand][r.slot].expect("known slots have a wire"))
+            }
             i => Operand::Var(i),
         }
     }
@@ -373,14 +393,13 @@ impl<'a> Knowledge<'a> {
             .iter()
             .all(|le| value(le.lhs) + le.delta <= value(le.rhs))
     }
-    /// What is known about slot `slot` of seat `player`.
-    pub fn slot(&self, player: PlayerId, slot: usize) -> SlotKnowledge {
-        match self.var_of[player][slot] {
-            usize::MAX => SlotKnowledge::Known(
-                self.view.rows[player][slot]
-                    .wire
-                    .expect("known slots have a wire"),
-            ),
+
+    /// What is known about slot `slot` of stand `stand`.
+    pub fn slot(&self, stand: StandId, slot: usize) -> SlotKnowledge {
+        match self.var_of[stand][slot] {
+            usize::MAX => {
+                SlotKnowledge::Known(self.known[stand][slot].expect("known slots have a wire"))
+            }
             i => SlotKnowledge::Unknown(i),
         }
     }
@@ -400,7 +419,7 @@ impl<'a> Knowledge<'a> {
             let mut changed = false;
             // Sorted rows: the lowest possible type grows left to right, the
             // highest shrinks right to left.
-            for &(start, end) in &self.seat_vars {
+            for &(start, end) in &self.stand_vars {
                 let mut lo = 0;
                 for i in start..end {
                     let d = self.domains[i] & !below(lo);
@@ -449,24 +468,6 @@ impl<'a> Knowledge<'a> {
                     }
                 }
             }
-            // Claims.
-            for c in &self.claims {
-                let (start, end) = self.seat_vars[c.player];
-                let b = bit(c.wire);
-                let candidates = (start..end).filter(|&i| self.domains[i] & b != 0).count();
-                if (candidates as u32) < c.need {
-                    self.consistent = false;
-                    return;
-                }
-                if candidates as u32 == c.need {
-                    for i in start..end {
-                        if self.domains[i] & b != 0 && self.domains[i] != b {
-                            self.domains[i] = b;
-                            changed = true;
-                        }
-                    }
-                }
-            }
             // Order facts: lhs + delta <= rhs.
             for j in 0..self.orders.len() {
                 let Le { lhs, rhs, delta } = self.orders[j];
@@ -501,67 +502,30 @@ impl<'a> Knowledge<'a> {
     }
 
     /// A first valid matching of cards to variables (a bag per gap, in
-    /// variable order): the claims are placed at random, the rest by
-    /// earliest deadline first. `None` if there is none.
-    fn first_matching(&self, rng: &mut Rng, with_claims: bool) -> Option<Vec<WireId>> {
-        let tries = if with_claims && !self.claims.is_empty() {
-            CLAIM_TRIES
-        } else {
-            1
-        };
-        'attempt: for _ in 0..tries {
-            let mut pool = self.unseen.clone();
-            let mut room: Vec<usize> = self.gaps.iter().map(|g| g.end - g.start).collect();
-            let mut next: Vec<usize> = self.gaps.iter().map(|g| g.start).collect();
-            let mut cur = vec![usize::MAX; self.vars.len()];
-            if with_claims {
-                for c in &self.claims {
-                    for _ in 0..c.need {
-                        if pool[c.wire] == 0 {
-                            continue 'attempt;
-                        }
-                        let mut pick = None;
-                        let mut count = 0;
-                        for (g, gap) in self.gaps.iter().enumerate() {
-                            if gap.player == c.player
-                                && room[g] > 0
-                                && (gap.lo..=gap.hi).contains(&c.wire)
-                            {
-                                count += 1;
-                                if rng.below(count) == 0 {
-                                    pick = Some(g);
-                                }
-                            }
-                        }
-                        let Some(g) = pick else { continue 'attempt };
-                        cur[next[g]] = c.wire;
-                        next[g] += 1;
-                        room[g] -= 1;
-                        pool[c.wire] -= 1;
+    /// variable order), by earliest deadline first. `None` if there is none.
+    fn first_matching(&self) -> Option<Vec<WireId>> {
+        let mut room: Vec<usize> = self.gaps.iter().map(|g| g.end - g.start).collect();
+        let mut next: Vec<usize> = self.gaps.iter().map(|g| g.start).collect();
+        let mut cur = vec![usize::MAX; self.vars.len()];
+        for (t, &copies) in self.unseen.iter().enumerate() {
+            for _ in 0..copies {
+                let mut pick: Option<usize> = None;
+                for (g, gap) in self.gaps.iter().enumerate() {
+                    if room[g] > 0
+                        && gap.lo <= t
+                        && t <= gap.hi
+                        && pick.is_none_or(|p| gap.hi < self.gaps[p].hi)
+                    {
+                        pick = Some(g);
                     }
                 }
+                let g = pick?;
+                cur[next[g]] = t;
+                next[g] += 1;
+                room[g] -= 1;
             }
-            for (t, &copies) in pool.iter().enumerate() {
-                for _ in 0..copies {
-                    let mut pick: Option<usize> = None;
-                    for (g, gap) in self.gaps.iter().enumerate() {
-                        if room[g] > 0
-                            && gap.lo <= t
-                            && t <= gap.hi
-                            && pick.is_none_or(|p| gap.hi < self.gaps[p].hi)
-                        {
-                            pick = Some(g);
-                        }
-                    }
-                    let Some(g) = pick else { continue 'attempt };
-                    cur[next[g]] = t;
-                    next[g] += 1;
-                    room[g] -= 1;
-                }
-            }
-            return Some(cur);
         }
-        None
+        Some(cur)
     }
 
     /// Starts a sampler. `None` if no fill is consistent with the view.
@@ -569,23 +533,15 @@ impl<'a> Knowledge<'a> {
         if !self.consistent {
             return None;
         }
-        let cur = self.first_matching(rng, true)?;
-        let claim_count = self
-            .claims
-            .iter()
-            .map(|c| {
-                let (start, end) = self.seat_vars[c.player];
-                (start..end).filter(|&i| cur[i] == c.wire).count() as u32
-            })
-            .collect();
-        let mut chain = Chain { cur, claim_count };
+        let cur = self.first_matching()?;
+        let mut chain = Chain { cur };
         chain.step(self, rng, BURN_IN * self.vars.len());
         Some(chain)
     }
 
     /// One fill per face-down wire (in [`Knowledge::vars`] order). For a view
     /// that no game could have produced there may be no consistent fill: then
-    /// the claims, and as a last resort the row order, are given up.
+    /// the row order is given up.
     pub fn sample_or_best_effort(&self, rng: &mut Rng) -> Vec<WireId> {
         let mut out = Vec::new();
         if let Some(mut chain) = self.chain(rng) {
@@ -600,11 +556,7 @@ impl<'a> Knowledge<'a> {
             }
             return out;
         }
-        if let Some(mut cur) = self
-            .consistent
-            .then(|| self.first_matching(rng, false))
-            .flatten()
-        {
+        if let Some(mut cur) = self.consistent.then(|| self.first_matching()).flatten() {
             for g in &self.gaps {
                 cur[g.start..g.end].sort_unstable();
             }
@@ -620,75 +572,124 @@ impl<'a> Knowledge<'a> {
     }
 }
 
-/// Replays the public log: the claims of other seats (the wire named in each
-/// failed guess was held uncut by the actor at that time) and the facts bound
-/// to slots.
-fn replay(view: &View) -> (Vec<Claim>, Vec<Fact>) {
+/// Replays the public log into the facts bound to slots (as of the moment
+/// they were learned). Slots that a fact pins to one type are treated as
+/// known by [`Knowledge::new`].
+fn replay(view: &View) -> Vec<Fact> {
     let n_types = view.wires.len();
     let all = below(n_types);
-    let mut cut_by = vec![vec![0u32; n_types]; view.rows.len()];
-    let mut raw: Vec<(PlayerId, WireId, u32)> = Vec::new();
+    // Types a token can no longer be placed on: the pool is empty. Pools only
+    // shrink, so a type that is empty now was empty whenever a token failed to
+    // appear.
+    let pool_empty = (0..n_types)
+        .filter(|&t| view.wires[t].value.is_some() && view.tokens_left[t] == 0)
+        .fold(0, |m, t| m | bit(t));
     let mut facts: Vec<Fact> = Vec::new();
+    // A failed pointing at `target` that named `named` types.
+    let miss = |facts: &mut Vec<Fact>, target: SlotRef, named: u128, no_token: bool| {
+        // With a token the slot is known and the fact is moot.
+        facts.push(Fact::Mask {
+            at: target,
+            mask: all & !named,
+        });
+        if no_token {
+            facts.push(Fact::Mask {
+                at: target,
+                mask: pool_empty,
+            });
+        }
+    };
     for ev in &view.log {
         match *ev {
             Event::Guess {
-                actor,
                 target,
-                slot,
+                own,
                 wire,
                 hit,
-            } => match (hit, wire) {
-                (true, Some(w)) => {
-                    cut_by[actor][w] += 1;
-                    cut_by[target][w] += 1;
-                }
-                (false, Some(w)) => {
-                    raw.push((actor, w, cut_by[actor][w]));
-                    // With a token the slot is known and the fact is moot.
-                    facts.push(Fact::Mask {
-                        at: SlotRef {
-                            player: target,
-                            slot,
-                        },
-                        mask: all & !bit(w),
-                    });
-                }
-                _ => {}
-            },
-            Event::SoloCut { actor, wire, count } => cut_by[actor][wire] += count,
-            Event::DoubleGuess {
-                actor,
-                target,
-                slot,
-                wires,
-                hit,
-                cut,
+                no_token,
+                ..
             } => {
-                if let Some(named) = wires {
-                    for w in named {
-                        if hit && cut == Some(w) {
-                            continue;
-                        }
-                        raw.push((actor, w, cut_by[actor][w]));
-                    }
-                    if !hit {
+                if !hit {
+                    // The named own wire is public, and so is the type.
+                    let named = wire.map_or(0, bit);
+                    miss(&mut facts, target, named, no_token);
+                    if let Some(w) = wire {
                         facts.push(Fact::Mask {
-                            at: SlotRef {
-                                player: target,
-                                slot,
-                            },
-                            mask: named.iter().fold(all, |m, &w| m & !bit(w)),
+                            at: own,
+                            mask: bit(w),
                         });
                     }
                 }
-                if let (true, Some(w)) = (hit, cut) {
-                    cut_by[actor][w] += 1;
-                    cut_by[target][w] += 1;
+            }
+            Event::DoubleGuess {
+                target,
+                own,
+                wires,
+                hit,
+                cut,
+                no_token,
+                ..
+            } => {
+                if let Some(named) = wires {
+                    // The own wire that was not cut is public with its type.
+                    for (o, w) in own.into_iter().zip(named) {
+                        if !(hit && cut == Some(w)) {
+                            facts.push(Fact::Mask {
+                                at: o,
+                                mask: bit(w),
+                            });
+                        }
+                    }
                 }
+                if !hit {
+                    let named = wires.map_or(0, |w| bit(w[0]) | bit(w[1]));
+                    miss(&mut facts, target, named, no_token);
+                }
+            }
+            Event::DoubleDetector {
+                a,
+                b,
+                own,
+                wire,
+                hit,
+                cut,
+                no_token,
+                ..
+            } => {
+                if !hit {
+                    let named = wire.map_or(0, bit);
+                    miss(&mut facts, a, named, no_token);
+                    if let Some(w) = wire {
+                        facts.push(Fact::Mask {
+                            at: b,
+                            mask: all & !bit(w),
+                        });
+                        facts.push(Fact::Mask {
+                            at: own,
+                            mask: bit(w),
+                        });
+                    }
+                } else if let (Some(c), Some(w)) = (cut, wire) {
+                    // The lower index is cut when both match: a wire below
+                    // the cut one is not of the named type.
+                    let other = if c == a { b } else { a };
+                    if other.slot < c.slot {
+                        facts.push(Fact::Mask {
+                            at: other,
+                            mask: all & !bit(w),
+                        });
+                    }
+                }
+            }
+            Event::Announce { own, wire, .. } => {
+                // Said aloud; with an empty pool no token marks the wire.
+                facts.push(Fact::Mask {
+                    at: own,
+                    mask: bit(wire),
+                });
             }
             Event::Parity {
                 target,
-                slot,
                 modulus,
                 residue,
                 ..
@@ -696,13 +697,7 @@ fn replay(view: &View) -> (Vec<Claim>, Vec<Fact>) {
                 let mask = (0..n_types)
                     .filter(|&t| view.wires[t].value.map(|v| v % modulus) == residue)
                     .fold(0, |m, t| m | bit(t));
-                facts.push(Fact::Mask {
-                    at: SlotRef {
-                        player: target,
-                        slot,
-                    },
-                    mask,
-                });
+                facts.push(Fact::Mask { at: target, mask });
             }
             Event::Compare {
                 a,
@@ -717,49 +712,27 @@ fn replay(view: &View) -> (Vec<Claim>, Vec<Fact>) {
                 holds,
             }),
             Event::Swap { a, b, .. } => {
-                // Both rows were sorted again: slots and holdings changed.
-                facts.retain(|f| !f.touches(a.player) && !f.touches(b.player));
-                raw.retain(|&(p, _, _)| p != a.player && p != b.player);
+                // Both stands were sorted again: their slots changed.
+                facts.retain(|f| !f.touches(a.stand) && !f.touches(b.stand));
             }
-            Event::Announce { .. } | Event::Peek { .. } | Event::Absorb { .. } => {}
+            Event::Mark { .. }
+            | Event::SoloCut { .. }
+            | Event::Peek { .. }
+            | Event::Absorb { .. } => {}
         }
     }
-    let mut claims: Vec<Claim> = Vec::new();
-    for (player, wire, cut_before) in raw {
-        if player == view.player {
-            continue;
-        }
-        // total >= cut_before + 1, where total = cut + marked + face-down.
-        let known = view.rows[player]
-            .iter()
-            .filter(|s| s.wire == Some(wire))
-            .count() as i64;
-        let need = cut_before as i64 + 1 - known;
-        if need <= 0 {
-            continue;
-        }
-        let need = need as u32;
-        match claims
-            .iter_mut()
-            .find(|c| c.player == player && c.wire == wire)
-        {
-            Some(c) => c.need = c.need.max(need),
-            None => claims.push(Claim { player, wire, need }),
-        }
-    }
-    (claims, facts)
+    facts
 }
 
 /// A random walk over the valid fills of a [`Knowledge`].
 ///
 /// The state is the bag of cards of every gap; two cards in different gaps
-/// swap places when both gaps accept the other card and no claim breaks.
-/// Proposals are symmetric, so the walk is uniform over the valid matchings
-/// of the unseen cards to the places.
+/// swap places when both gaps accept the other card. Proposals are
+/// symmetric, so the walk is uniform over the valid matchings of the unseen
+/// cards to the places.
 #[derive(Clone, Debug)]
 pub struct Chain {
     cur: Vec<WireId>,
-    claim_count: Vec<u32>,
 }
 
 impl Chain {
@@ -775,28 +748,6 @@ impl Chain {
             let (ta, tb) = (self.cur[a], self.cur[b]);
             if ta == tb || k.allowed[a] & bit(tb) == 0 || k.allowed[b] & bit(ta) == 0 {
                 continue;
-            }
-            let (pa, pb) = (k.vars[a].player, k.vars[b].player);
-            // Change of every claim's count if the cards swap places.
-            let delta = |c: &Claim| {
-                let mut d = 0;
-                if pa == c.player {
-                    d += i32::from(tb == c.wire) - i32::from(ta == c.wire);
-                }
-                if pb == c.player {
-                    d += i32::from(ta == c.wire) - i32::from(tb == c.wire);
-                }
-                d
-            };
-            let broken = k.claims.iter().zip(&self.claim_count).any(|(c, &n)| {
-                let d = delta(c);
-                d < 0 && ((n as i32 + d) as u32) < c.need
-            });
-            if broken {
-                continue;
-            }
-            for (c, n) in k.claims.iter().zip(self.claim_count.iter_mut()) {
-                *n = (*n as i32 + delta(c)) as u32;
             }
             self.cur.swap(a, b);
         }

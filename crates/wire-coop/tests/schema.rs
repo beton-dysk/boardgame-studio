@@ -4,9 +4,10 @@
 
 use engine::Game;
 use serde_json::{json, Value};
-use wire_coop::data::{EQUIPMENT_JSON, MISSIONS_JSON, WIRES_JSON};
-use wire_coop::{Config, EquipmentSet, MissionSet, Registry, WireCoop};
+use wire_coop::data::{EQUIPMENT_JSON, HELPERS_JSON, MISSIONS_JSON, WIRES_JSON};
+use wire_coop::{Config, EquipmentSet, HelperSet, MissionSet, Registry, WireCoop};
 
+const HELPERS_SCHEMA: &str = include_str!("../data/schema/helpers.schema.json");
 const WIRES_SCHEMA: &str = include_str!("../data/schema/wires.schema.json");
 const MISSIONS_SCHEMA: &str = include_str!("../data/schema/missions.schema.json");
 const EQUIPMENT_SCHEMA: &str = include_str!("../data/schema/equipment.schema.json");
@@ -134,6 +135,10 @@ fn check(root: &Value, schema: &Value, v: &Value, path: &str) -> Vec<String> {
     errs
 }
 
+fn good_bare(card: &Value) -> String {
+    json!([card]).to_string()
+}
+
 fn schema(text: &str) -> Value {
     serde_json::from_str(text).expect("the schema is JSON")
 }
@@ -149,6 +154,7 @@ fn the_schemas_are_json_schemas_with_documented_fields() {
         (WIRES_SCHEMA, "wire-coop/wires.schema.json"),
         (MISSIONS_SCHEMA, "wire-coop/missions.schema.json"),
         (EQUIPMENT_SCHEMA, "wire-coop/equipment.schema.json"),
+        (HELPERS_SCHEMA, "wire-coop/helpers.schema.json"),
     ] {
         let s = schema(text);
         assert_eq!(s["$schema"], "https://json-schema.org/draft/2020-12/schema");
@@ -163,9 +169,15 @@ fn built_in_data_and_the_schema_examples_validate_and_load() {
     let wires = schema(WIRES_SCHEMA);
     let missions = schema(MISSIONS_SCHEMA);
     let equipment = schema(EQUIPMENT_SCHEMA);
+    let helpers = schema(HELPERS_SCHEMA);
     assert!(valid(&wires, WIRES_JSON));
     assert!(valid(&missions, MISSIONS_JSON));
     assert!(valid(&equipment, EQUIPMENT_JSON));
+    assert!(valid(&helpers, HELPERS_JSON));
+    for ex in helpers["examples"].as_array().unwrap() {
+        assert!(check(&helpers, &helpers, ex, "").is_empty());
+        HelperSet::from_json(&ex.to_string()).unwrap();
+    }
     // The examples in the schemas are valid for the schema and the loaders.
     for ex in wires["examples"].as_array().unwrap() {
         assert!(check(&wires, &wires, ex, "").is_empty());
@@ -224,6 +236,14 @@ fn the_schemas_reject_what_the_loaders_reject() {
         mission(json!({"rules": {"sequence": [[]]}})),
         mission(json!({"rules": {"sequence": [[true]]}})),
         mission(json!({"rules": {"communication": "yes"}})),
+        mission(json!({"rules": {"setup_marks": "yes"}})),
+        mission(json!({"rules": {"helpers": 1}})),
+        mission(json!({"number": 0})),
+        mission(json!({"number": "one"})),
+        mission(json!({"title": ""})),
+        mission(json!({"card": {"front": "x"}})),
+        mission(json!({"card": {"front": "", "back": "x"}})),
+        mission(json!({"card": {"front": "x", "back": "y", "extra": 1}})),
         json!({"missions": [{"id": "a", "players": {"min": 2, "max": 4}}]}).to_string(),
     ];
     for json in &bad_missions {
@@ -238,6 +258,12 @@ fn the_schemas_reject_what_the_loaders_reject() {
         mission(json!({"rules": {"sequence": [[1, "number:2"], [3]], "turn_limit": 5}})),
         mission(json!({"rules": {"no_solo_cut": true, "hidden_tokens": true}})),
         mission(json!({"setup": {"face_up_start": 2}, "failure_limit": 3})),
+        mission(json!({"rules": {"setup_marks": false, "helpers": false}})),
+        mission(json!({
+            "number": 3,
+            "title": "Tytuł",
+            "card": {"front": "Gracze: 2–4.", "back": "Pełne zasady."}
+        })),
     ];
     for json in &good_missions {
         assert!(valid(&missions, json), "schema rejects {json}");
@@ -274,5 +300,34 @@ fn the_schemas_reject_what_the_loaders_reject() {
         let json = card(json!({"id": "a", "description": "d", "uses": 2, "effect": effect}));
         assert!(valid(&equipment, &json), "schema rejects {json}");
         EquipmentSet::from_json(&json).unwrap();
+    }
+
+    // Helpers: the same agreement between the schema and the loader.
+    let helpers = schema(HELPERS_SCHEMA);
+    let helper = |card: Value| json!({ "helpers": [card] }).to_string();
+    let good = json!({"id": "a", "name": "n", "description": "d",
+        "effect": {"type": "double_detector"}});
+    let with = |key: &str, value: Value| {
+        let mut c = good.clone();
+        c[key] = value;
+        helper(c)
+    };
+    let bad_helpers = [
+        with("effect", json!({"type": "teleport"})),
+        with("effect", json!({"type": "double_detector", "uses": 2})),
+        with("id", json!("")),
+        with("name", json!("")),
+        with("description", json!("")),
+        with("cost", json!(1)),
+        helper(json!({"id": "a", "name": "n", "effect": {"type": "double_detector"}})),
+        r#"{"helper": []}"#.to_string(),
+    ];
+    for json in &bad_helpers {
+        assert!(!valid(&helpers, json), "schema accepts {json}");
+        assert!(HelperSet::from_json(json).is_err(), "loader accepts {json}");
+    }
+    for json in [helper(good.clone()), good_bare(&good)] {
+        assert!(valid(&helpers, &json), "schema rejects {json}");
+        HelperSet::from_json(&json).unwrap();
     }
 }

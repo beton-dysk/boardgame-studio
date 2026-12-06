@@ -25,9 +25,37 @@
           "type": "string",
           "minLength": 1
         },
-        "description": { "type": "string" },
+        "number": {
+          "description": "Position of the mission in the campaign: 1..n, unique, and the list is sorted by it. The built-in missions all have one; missions written ad hoc may leave it out.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "description": "Polish title of the mission (user-facing).",
+          "type": "string",
+          "minLength": 1
+        },
+        "card": {
+          "description": "The mission card, in Polish (user-facing).",
+          "type": "object",
+          "required": ["front", "back"],
+          "additionalProperties": false,
+          "properties": {
+            "front": {
+              "description": "Short setup: players, wires, special wires, failure limit, what is new in this mission. Lines are separated by newlines.",
+              "type": "string",
+              "minLength": 1
+            },
+            "back": {
+              "description": "The full rules of this mission in plain language, so that a new player understands it without other documents. Paragraphs are separated by blank lines.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "description": { "description": "English note for developers.", "type": "string" },
         "players": {
-          "description": "Seats the mission supports (at least 2, and min <= max).",
+          "description": "Seats the mission supports (at least 2, and min <= max). There are always four stands (five with five players); see the README.",
           "type": "object",
           "required": ["min", "max"],
           "additionalProperties": false,
@@ -67,7 +95,7 @@
           "additionalProperties": false,
           "properties": {
             "face_up_start": {
-              "description": "Wires per player that start face up (with a public info token).",
+              "description": "Wires per stand that start face up (with a public info token from the pool of 2 per value).",
               "type": "integer",
               "minimum": 0,
               "default": 0
@@ -79,7 +107,7 @@
           "additionalProperties": false,
           "properties": {
             "hidden_tokens": {
-              "description": "A wrong guess leaves the pointed-at wire face down: no info token (a hazard still ends the game).",
+              "description": "A wrong guess leaves the pointed-at wire face down: no info token (a hazard still ends the game). Without it, a wrong guess puts a token on the wire when the pool of its value (2 per value for the whole game, shared with setup marks, announcements and face-up wires) allows.",
               "type": "boolean",
               "default": false
             },
@@ -111,6 +139,16 @@
               "description": "Every player may publicly announce the type of one of their face-down wires once per game (a free action).",
               "type": "boolean",
               "default": false
+            },
+            "setup_marks": {
+              "description": "Before the first turn every player, in seat order from the captain, marks one own wire that has a value with a public info token (one mark per player; the pool holds 2 tokens per value).",
+              "type": "boolean",
+              "default": true
+            },
+            "helpers": {
+              "description": "Every player gets a helper card (data/helpers.json) with a one-use ability.",
+              "type": "boolean",
+              "default": true
             }
           }
         }
@@ -122,6 +160,9 @@
       "missions": [
         {
           "id": "my-mission",
+          "number": 9,
+          "title": "Moja misja",
+          "card": { "front": "Gracze: 3–5.", "back": "Pełne zasady misji." },
           "players": { "min": 3, "max": 5 },
           "wires": { "number": 4, "hazard:6.5": 1 },
           "failure_limit": 4,
@@ -131,7 +172,9 @@
             "hidden_tokens": true,
             "sequence": [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]],
             "turn_limit": 40,
-            "communication": true
+            "communication": true,
+            "setup_marks": true,
+            "helpers": true
           }
         }
       ]
