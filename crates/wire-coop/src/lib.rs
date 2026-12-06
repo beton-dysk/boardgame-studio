@@ -1,12 +1,14 @@
 //! Wire Co-op: an original engine for the generic mechanics of a cooperative
 //! wire-cutting deduction game for 2-5 players.
 //!
-//! Everybody holds a sorted row of face-down wires and names values they hold
-//! to cut the wires of the others; the team shares a failure counter. The
-//! crate has no I/O (it also builds for WebAssembly):
+//! The wires sit on four sorted stands dealt round the table (two stands per
+//! player with two players, the captain holds two with three); players name
+//! own wires to cut the wires of the others; the team shares a failure
+//! counter. The crate has no I/O (it also builds for WebAssembly):
 //!
-//! - [`data`]: the wire registry, mission and equipment formats (JSON, string
-//!   keys; missions and equipment are data, no Rust changes needed),
+//! - [`data`]: the wire registry, mission, equipment and helper formats
+//!   (JSON, string keys; missions, equipment and helpers are data, no Rust
+//!   changes needed),
 //! - [`game`]: the rules, as an [`engine::Game`],
 //! - [`knowledge`]: deduction from a view (domains, sampling, determinize),
 //! - [`bot`]: [`DeductionAgent`] and the random baseline,
@@ -20,10 +22,10 @@ pub mod sim;
 
 pub use bot::{DeductionAgent, RandomAgent};
 pub use data::{
-    DataError, Effect, Equipment, EquipmentSet, Mission, MissionSet, Registry, RulesDef, SetupDef,
-    Toggles, WireType,
+    DataError, Effect, Equipment, EquipmentSet, Helper, HelperEffect, HelperSet, Mission,
+    MissionCard, MissionSet, Registry, RulesDef, SetupDef, Toggles, WireType,
 };
 pub use game::{
-    Action, Config, Event, LossCause, Outcome, Peek, Rules, Slot, SlotRef, SlotState, SlotView,
-    View, WireCoop, WireError, WireId,
+    stand_count, stand_owners, Action, Config, Event, LossCause, Outcome, Peek, Rules, Slot,
+    SlotRef, SlotState, SlotView, StandId, View, WireCoop, WireError, WireId, TOKENS_PER_VALUE,
 };

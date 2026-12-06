@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wire-coop/helpers.schema.json",
+  "title": "Wire Co-op helpers",
+  "description": "A list of helper cards (data/helpers.json): `{\"helpers\": [...]}` or a bare array. Every player gets one helper card (when the mission has `rules.helpers`); its ability can be used once per game. Unknown fields are rejected.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["helpers"],
+      "additionalProperties": false,
+      "properties": {
+        "helpers": { "type": "array", "items": { "$ref": "#/$defs/helper" } }
+      }
+    },
+    { "type": "array", "items": { "$ref": "#/$defs/helper" } }
+  ],
+  "$defs": {
+    "helper": {
+      "type": "object",
+      "required": ["id", "name", "description", "effect"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Unique card id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "description": "Polish name of the helper (user-facing).",
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "description": "Polish text of the helper: what it does and how to use it (user-facing).",
+          "type": "string",
+          "minLength": 1
+        },
+        "effect": { "$ref": "#/$defs/effect" }
+      }
+    },
+    "effect": {
+      "description": "What the helper does, chosen by `type`.",
+      "oneOf": [
+        {
+          "description": "Main action, once per game: point at two uncut wires on one stand of another player and name one own wire. A hit if either target wire has the type of that own wire: the target with the lower index is cut (when both match) together with the own wire. A miss has the consequences of a failed guess, applied to the first pointed wire.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": { "type": { "const": "double_detector" } }
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "helpers": [
+        {
+          "id": "my-helper",
+          "name": "Pomocnik",
+          "description": "Raz w grze użyj podwójnego wykrywacza.",
+          "effect": { "type": "double_detector" }
+        }
+      ]
+    }
+  ]
+}
