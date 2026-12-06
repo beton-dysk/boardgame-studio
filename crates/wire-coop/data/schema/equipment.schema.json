@@ -58,7 +58,7 @@
           }
         },
         {
-          "description": "Main action: one guess names two types the actor holds; it is a hit if the wire is either of them. A miss costs one failure.",
+          "description": "Main action: one guess names two own wires of different types; it is a hit if the pointed-at wire has either type, and the own wire of that type is cut together with it. A miss costs one failure.",
           "type": "object",
           "required": ["type"],
           "additionalProperties": false,
@@ -72,7 +72,7 @@
           "properties": { "type": { "const": "absorb_failure" } }
         },
         {
-          "description": "Free action: two players swap one face-down wire each, blindly; both rows are sorted again.",
+          "description": "Free action: two players swap one face-down wire each, blindly; both stands are sorted again.",
           "type": "object",
           "required": ["type"],
           "additionalProperties": false,

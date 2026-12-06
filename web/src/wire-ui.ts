@@ -1,43 +1,107 @@
-// DOM of the wire-coop ("Kable") game: the create-room form and the table.
-// All rules and texts live in wire.ts; this file only draws and wires events.
+// DOM of the wire-coop ("Kable") game: the create-room form, the mission card
+// and the table. All rules and texts live in wire.ts; this file only draws and
+// wires events.
 
 import { h } from './dom';
-import { missionDescription, missionName, playersText } from './games';
+import { cardBlocks, missionName, playersText, sortMissions } from './games';
 import type { CreateRoomReq } from './net';
-import type { GameInfo, MissionInfo, WireMove, WireStateMsg } from './types';
+import type { GameInfo, MissionInfo, Spot, WireMove, WireStateMsg, WireView } from './types';
 import {
-  buildRows,
+  announceReady,
+  detectorReady,
+  dimmedOwn,
   equipmentHint,
   equipmentName,
-  equipmentPlan,
   initialUi,
+  isMarking,
   logText,
-  offeredValues,
-  parseWire,
+  nextStep,
   outcomeText,
+  ownText,
   pickable,
-  posKey,
   readyMove,
-  rowOrder,
   ruleNotes,
   setMode,
-  slotBounds,
   soloCutWires,
+  spotKey,
   spotText,
-  tapSlot,
-  toggleValue,
+  stepHint,
   turnText,
-  usableEquipment,
-  valueOptions,
   wireText,
-  type RowModel,
-  type SlotModel,
   type TextCtx,
-  type WireFace,
   type WireUi,
 } from './wire';
+import { animate } from './wire-anim';
+import { tableView, type Picks } from './wire-table';
+import { wireChipSvg, wireDefsSvg } from './wire-svg';
 
 export { initialUi };
+
+// ---- Mission card ----
+
+// Which side of a card is up survives redraws (the table redraws on every state).
+const cardSide = new Map<string, boolean>();
+let rulesOpen = false;
+
+/** `Gracze: 2–5.` becomes a bold label and its text; other lines stay plain. */
+function cardLine(line: string): HTMLElement {
+  if (line.startsWith('•')) {
+    const text = line.replace(/^•\s*/, '');
+    const m = /^([^.:]{2,40}\.)\s+(.*)$/.exec(text);
+    return h('p.mc-bullet', h('span.mc-dot', '• '), m ? [h('b', m[1] + ' '), m[2]] : text);
+  }
+  const m = /^([^:.]{2,24}):\s+(.*)$/.exec(line);
+  return m ? h('p', h('b', `${m[1]}: `), m[2]) : h('p', line);
+}
+
+function cardFace(side: 'front' | 'back', m: MissionInfo, text: string): HTMLElement {
+  return h(
+    `div.mc-face.${side}`,
+    { 'aria-hidden': 'false' },
+    h(
+      'div.mc-head',
+      h('span.mc-no', `Misja ${m.number}`),
+      h('span.mc-side', side === 'front' ? 'awers · przygotowanie' : 'rewers · pełne zasady'),
+    ),
+    h('h3.mc-title', m.title),
+    cardBlocks(text).map((b) =>
+      h('div.mc-block', b.heading ? h('h4', b.heading) : null, b.lines.map(cardLine)),
+    ),
+  );
+}
+
+/**
+ * A mission card: the front (short setup) and the back (the full rules in plain
+ * Polish). Tapping the card turns it over; `scope` keeps the side per place.
+ */
+export function missionCard(m: MissionInfo, scope: string): HTMLElement {
+  const key = `${scope}:${m.id}`;
+  const card = h(
+    `div.mission-card${cardSide.get(key) ? '.flipped' : ''}`,
+    { 'data-mission': m.id, 'data-side': cardSide.get(key) ? 'back' : 'front' },
+    cardFace('front', m, m.card.front),
+    cardFace('back', m, m.card.back),
+  );
+  const turn = () => {
+    const flipped = !cardSide.get(key);
+    cardSide.set(key, flipped);
+    card.classList.toggle('flipped', flipped);
+    card.dataset.side = flipped ? 'back' : 'front';
+    button.textContent = flipped ? 'Pokaż awers' : 'Pokaż rewers (pełne zasady)';
+    // Restart the turn animation.
+    card.classList.remove('turn');
+    void card.offsetWidth;
+    card.classList.add('turn');
+  };
+  card.addEventListener('click', turn);
+  const button = h(
+    'button',
+    { type: 'button', class: 'mc-turn', onclick: turn },
+    cardSide.get(key) ? 'Pokaż awers' : 'Pokaż rewers (pełne zasady)',
+  );
+  // The button sits outside the card, so a tap on it must not turn the card twice.
+  return h('div.mc-wrap', card, h('div.mc-actions', button, h('span.hint', 'Dotknij karty, aby ją obrócić.')));
+}
 
 // ---- Create-room form ----
 
@@ -60,7 +124,7 @@ export interface WireFormCtx {
 }
 
 function missionList(game: GameInfo): MissionInfo[] {
-  return game.options.missions ?? [];
+  return sortMissions(game.options.missions ?? []);
 }
 
 export function wireCreateForm(ctx: WireFormCtx): HTMLElement {
@@ -144,15 +208,13 @@ export function wireCreateForm(ctx: WireFormCtx): HTMLElement {
             redraw();
           },
         },
-        missions.map((m) =>
-          h('option', { value: m.id, selected: m.id === form.mission }, `${missionName(m)} (${playersText(m.players)} graczy)`),
-        ),
+        missions.map((m) => h('option', { value: m.id, selected: m.id === form.mission }, missionName(m))),
       ),
     ),
-    mission ? h('p.hint.mission-desc', missionDescription(mission)) : null,
+    mission ? missionCard(mission, 'lobby') : null,
     h(
       'label.field',
-      h('span', 'Liczba graczy'),
+      h('span', `Liczba graczy (ta misja: ${playersText(range)})`),
       h(
         'select',
         {
@@ -207,6 +269,8 @@ export interface WireTableCtx {
   state: WireStateMsg;
   ui: WireUi;
   text: TextCtx;
+  /** The room code: a table of another room starts without animations and without a zoom. */
+  room: string;
   /** Mission texts, when the game list has been loaded. */
   mission: MissionInfo | null;
   setUi(ui: WireUi): void;
@@ -215,94 +279,64 @@ export interface WireTableCtx {
   newGame(): void;
 }
 
-function tileFace(w: WireFace): HTMLElement {
-  return h('span.w-face', w.label, w.sub ? h('small', w.sub) : null);
+function marksView(ctx: WireTableCtx): HTMLElement | null {
+  const v = ctx.state.view;
+  if (!v.marking || v.outcome) return null;
+  const done = v.marked.filter(Boolean).length;
+  return h(
+    'section.w-marks',
+    h('h3', 'Oznacz jeden swój kabel'),
+    h(
+      'p.hint',
+      `Zanim ruszy gra, każdy gracz po kolei (od kapitana) kładzie żeton na jednym swoim kablu. Oznaczyło ${done} z ${v.marked.length}. Pula żetonów (po 2 na wartość) leży na środku stołu.`,
+    ),
+  );
 }
 
-function tile(slot: SlotModel, pick: boolean, selected: boolean, ctx: WireTableCtx): HTMLElement {
-  const classes = ['w-tile', slot.state];
-  if (slot.wire) classes.push('shown', `k-${slot.wire.kind}`);
-  else classes.push('down');
-  if (slot.peeked) classes.push('peeked');
-  if (pick) classes.push('pick');
-  if (selected) classes.push('sel');
-  const text = !slot.wire
-    ? 'zakryty'
-    : `${wireText(slot.wire.key)}${slot.state === 'cut' ? ', przecięty' : slot.state === 'marked' ? ', ze znacznikiem' : slot.peeked ? ', podejrzany' : ''}`;
-  const label = `${slot.slot + 1}. kabel: ${text}`;
-  const attrs: Record<string, unknown> = {
-    class: classes.join(' '),
-    title: label,
-    'aria-label': label,
-    'data-seat': slot.seat,
-    'data-slot': slot.slot,
-    'data-state': slot.state,
-  };
-  if (slot.wire) attrs['data-wire'] = slot.wire.key;
-  let el: HTMLElement;
-  if (pick) {
-    attrs.type = 'button';
-    attrs.onclick = () =>
-      ctx.setUi(tapSlot(ctx.ui, ctx.state.legal, ctx.state.view.equipment, { seat: slot.seat, slot: slot.slot }, ctx.state.view.player));
-    el = h('button', attrs, slot.wire ? tileFace(slot.wire) : h('span.w-face', ''));
-  } else {
-    el = h('div', attrs, slot.wire ? tileFace(slot.wire) : h('span.w-face', ''));
+function ownValue(v: WireView, s: Spot): string | null {
+  const key = v.stands[s.stand]?.[s.slot]?.wire;
+  return key ? wireText(key) : null;
+}
+
+/** What the confirm button says for the current picks. */
+function confirmLabel(ctx: WireTableCtx, ready: WireMove | null): string {
+  const { ui, text, state } = ctx;
+  const v = state.view;
+  if (!ready) {
+    const step = nextStep(ui, state.legal);
+    return step === 'own' ? 'Wybierz swój kabel' : 'Wybierz kabel';
   }
-  // Numbers get a hue from their value; the colour is only decoration.
-  if (slot.wire?.value != null) el.style.setProperty('--hue', String((slot.wire.value * 29) % 360));
-  return el;
+  const own = ui.owns.map((o) => `${ownText(text, o)} = ${ownValue(v, o) ?? '?'}`).join(' i ');
+  const target = ui.picks.map((p) => spotText(text, p));
+  switch (ready.kind) {
+    case 'mark':
+      return `Potwierdź: oznacz ${own}`;
+    case 'announce':
+      return `Potwierdź: ujawnij ${own}`;
+    case 'guess':
+      return `Potwierdź: ${target[0]} – ${own}`;
+    case 'double_guess':
+      return `Potwierdź: ${target[0]} – ${own}`;
+    case 'double_detector':
+      return `Potwierdź: ${target.join(' i ')} – ${own}`;
+    case 'compare':
+    case 'swap_wires':
+      return `Potwierdź: ${target.join(' i ')}`;
+    default:
+      return `Potwierdź: ${target[0] ?? 'użyj'}`;
+  }
 }
 
-function rowView(row: RowModel, picks: Set<string>, ctx: WireTableCtx): HTMLElement {
-  const sel = new Set(ctx.ui.picks.map((p) => posKey(p.seat, p.slot)));
-  return h(
-    `section.w-row${row.mine ? '.mine' : ''}${row.active ? '.active' : ''}`,
-    { 'data-seat': row.seat },
-    h(
-      'div.w-row-head',
-      h('b', row.mine ? `Twoje kable (${row.name})` : row.name),
-      row.active && !ctx.state.view.outcome ? h('span.badge.turn', 'ma ruch') : null,
-      row.announced ? h('span.badge', 'ujawnił(a) kabel') : null,
-      h('span.w-count', `${row.uncut} do przecięcia`),
-    ),
-    h(
-      'div.w-tiles',
-      row.slots.map((s) => {
-        const k = posKey(s.seat, s.slot);
-        return tile(s, picks.has(k), sel.has(k), ctx);
-      }),
-    ),
-  );
-}
-
-function failuresView(v: WireStateMsg['view']): HTMLElement {
-  return h(
-    'div.w-failures',
-    { title: `Porażki: ${v.failures} z ${v.failure_limit}` },
-    h('span.stat-label', 'Porażki'),
-    h(
-      'span.w-pips',
-      Array.from({ length: v.failure_limit }, (_, i) => h(`span.w-pip${i < v.failures ? '.on' : ''}`)),
-    ),
-    h('b.w-fail-count', `${v.failures}/${v.failure_limit}`),
-  );
-}
-
-function valueButton(w: WireFace, plausible: boolean, selected: boolean, onclick: () => void): HTMLElement {
-  const el = h(
-    'button',
-    {
-      type: 'button',
-      class: `w-val w-tile shown k-${w.kind}${plausible ? '' : ' dim'}${selected ? ' sel' : ''}`,
-      title: `${wireText(w.key)}${plausible ? '' : ' (raczej nie pasuje do tego miejsca w rzędzie)'}`,
-      'data-wire': w.key,
-      'data-plausible': plausible ? '1' : '0',
-      onclick,
-    },
-    tileFace(w),
-  );
-  if (w.value != null) el.style.setProperty('--hue', String((w.value * 29) % 360));
-  return el;
+/** Short lines under the hint: what is picked so far. */
+function pickSummary(ctx: WireTableCtx): HTMLElement | null {
+  const { ui, text, state } = ctx;
+  if (!ui.picks.length && !ui.owns.length) return null;
+  const parts: string[] = [];
+  if (ui.picks.length) parts.push(`Wskazujesz: ${ui.picks.map((p) => spotText(text, p)).join(' i ')}`);
+  if (ui.owns.length) {
+    parts.push(`Twój wybór: ${ui.owns.map((o) => `${ownText(text, o)} (wartość ${ownValue(state.view, o) ?? '?'})`).join(' i ')}`);
+  }
+  return h('p.w-picked', parts.join(' · '));
 }
 
 function actionPanel(ctx: WireTableCtx): HTMLElement | null {
@@ -310,88 +344,29 @@ function actionPanel(ctx: WireTableCtx): HTMLElement | null {
   const v = state.view;
   if (v.outcome || v.active !== v.player) {
     if (!v.outcome && v.active !== null) {
-      return h('section.w-action.idle', h('p.hint', `${turnText(v, text)}… Czekasz na swoją kolej.`));
+      const hint = v.marking ? 'Czekasz, aż pozostali oznaczą swoje kable.' : 'Czekasz na swoją kolej.';
+      return h('section.w-action.idle', h('p.hint', `${turnText(v, text)}… ${hint}`));
     }
     return null;
   }
   const legal = state.legal;
   const cancel = h('button', { type: 'button', class: 'w-cancel', onclick: () => ctx.setUi(initialUi()) }, 'Anuluj');
-  const ready = readyMove(ui, legal, v.equipment);
-  const confirm = (label: string): HTMLElement =>
-    h(
-      'button.primary.w-confirm',
-      { type: 'button', disabled: !ready, onclick: () => ready && ctx.act(ready) },
-      label,
-    );
-
-  const target = ui.picks[0];
-  const spots = ui.picks.map((p) => spotText(text, p));
-  const parts: (HTMLElement | null)[] = [];
-
-  if (ui.mode.type === 'guess') {
-    if (!target) {
-      parts.push(
-        h('p.w-hint', 'Twój ruch: dotknij zakrytego kabla innego gracza, aby go wskazać.'),
-        soloCutBar(ctx),
-        announceBar(ctx),
-      );
-    } else {
-      const bounds = slotBounds(v.rows[target.seat], target.slot);
-      const options = valueOptions(offeredValues(ui, legal), bounds);
-      parts.push(
-        h('p.w-hint', `Wskazujesz ${spots[0]}. Jaką wartość nazywasz?`),
-        h(
-          'div.w-values',
-          options.map((o) =>
-            valueButton(o.wire, o.plausible, ui.values.includes(o.wire.key), () => ctx.setUi(toggleValue(ui, o.wire.key))),
-          ),
-        ),
-        confirm(ui.values[0] ? `Potwierdź: ${spots[0]} to ${wireText(ui.values[0])}` : 'Wybierz wartość'),
-        cancel,
-      );
-    }
-  } else if (ui.mode.type === 'announce') {
-    parts.push(
-      h('p.w-hint', 'Dotknij swojego kabla, który chcesz ujawnić wszystkim.'),
-      confirm(target ? `Potwierdź: ujawnij swój ${target.slot + 1}. kabel` : 'Wybierz swój kabel'),
-      cancel,
-    );
+  const ready = readyMove(ui, legal);
+  const confirm = h(
+    'button.primary.w-confirm',
+    { type: 'button', disabled: !ready, onclick: () => ready && ctx.act(ready) },
+    confirmLabel(ctx, ready),
+  );
+  const idle = ui.picks.length === 0 && ui.owns.length === 0;
+  const plainGuess = ui.mode.type === 'guess' && !isMarking(legal);
+  const parts: (HTMLElement | null)[] = [
+    h('p.w-hint', { 'data-step': nextStep(ui, legal) }, stepHint(ui, legal, v.equipment)),
+    pickSummary(ctx),
+  ];
+  if (plainGuess && idle) {
+    parts.push(soloCutBar(ctx), detectorBar(ctx), announceBar(ctx));
   } else {
-    const id = ui.mode.id;
-    const eq = v.equipment.find((e) => e.id === id);
-    const plan = eq ? equipmentPlan(eq.effect) : 'passive';
-    const name = eq ? equipmentName(eq) : id;
-    if (plan === 'target') {
-      parts.push(
-        h('p.w-hint', `Karta „${name}”: dotknij zakrytego kabla innego gracza.`),
-        confirm(target ? `Potwierdź: użyj na ${spots[0]}` : 'Wybierz kabel'),
-        cancel,
-      );
-    } else if (plan === 'pair') {
-      parts.push(
-        h('p.w-hint', `Karta „${name}”: dotknij dwóch zakrytych kabli${ui.picks.length === 1 ? ` (pierwszy: ${spots[0]})` : ''}.`),
-        confirm(ready ? `Potwierdź: ${spots[0]} i ${spots[1]}` : 'Wybierz dwa kable'),
-        cancel,
-      );
-    } else if (plan === 'double') {
-      if (!target) {
-        parts.push(h('p.w-hint', `Karta „${name}”: dotknij zakrytego kabla innego gracza.`), cancel);
-      } else {
-        const bounds = slotBounds(v.rows[target.seat], target.slot);
-        const options = valueOptions(offeredValues(ui, legal), bounds);
-        parts.push(
-          h('p.w-hint', `Karta „${name}”: wskazujesz ${spots[0]}. Nazwij dwie wartości.`),
-          h(
-            'div.w-values',
-            options.map((o) =>
-              valueButton(o.wire, o.plausible, ui.values.includes(o.wire.key), () => ctx.setUi(toggleValue(ui, o.wire.key))),
-            ),
-          ),
-          confirm(ready ? `Potwierdź: ${ui.values.map(wireText).join(' lub ')}` : 'Wybierz dwie wartości'),
-          cancel,
-        );
-      }
-    }
+    parts.push(confirm, idle && isMarking(legal) ? null : cancel);
   }
   return h('section.w-action.mine', parts);
 }
@@ -405,66 +380,35 @@ function soloCutBar(ctx: WireTableCtx): HTMLElement | null {
     h(
       'div.w-values',
       wires.map((key) => {
-        const w = parseWire(key);
-        const el = h(
-          'button',
-          {
-            type: 'button',
-            class: `w-solo-cut w-tile shown k-${w.kind}`,
-            title: `Przetnij wszystkie kable ${wireText(key)}`,
-            'data-wire': key,
-            onclick: () => ctx.act({ kind: 'solo_cut', wire: key }),
-          },
-          tileFace(w),
-        );
-        if (w.value != null) el.style.setProperty('--hue', String((w.value * 29) % 360));
+        const el = h('button', {
+          type: 'button',
+          class: 'w-solo-cut',
+          title: `Przetnij wszystkie kable ${wireText(key)}`,
+          'data-wire': key,
+          onclick: () => ctx.act({ kind: 'solo_cut', wire: key }),
+        });
+        el.innerHTML = wireChipSvg(key);
         return el;
       }),
     ),
   );
 }
 
+function detectorBar(ctx: WireTableCtx): HTMLElement | null {
+  if (!detectorReady(ctx.state.legal)) return null;
+  return h(
+    'button',
+    { type: 'button', class: 'w-detector', onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'detector' })) },
+    'Użyj podwójnego wykrywacza (pomocnik)',
+  );
+}
+
 function announceBar(ctx: WireTableCtx): HTMLElement | null {
-  if (!ctx.state.legal.some((m) => m.kind === 'announce')) return null;
+  if (!announceReady(ctx.state.legal)) return null;
   return h(
     'button',
     { type: 'button', class: 'w-announce', onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'announce' })) },
     'Ujawnij swój kabel',
-  );
-}
-
-function equipmentView(ctx: WireTableCtx): HTMLElement | null {
-  const v = ctx.state.view;
-  if (!v.equipment.length) return null;
-  const usable = v.active === v.player && !v.outcome ? usableEquipment(ctx.state.legal) : new Set<string>();
-  return h(
-    'section.w-equip',
-    h('h3', 'Wyposażenie'),
-    h(
-      'div.w-eq-list',
-      v.equipment.map((eq) => {
-        const plan = equipmentPlan(eq.effect);
-        const active = ctx.ui.mode.type === 'equip' && ctx.ui.mode.id === eq.id;
-        return h(
-          `div.w-eq${eq.uses_left === 0 ? '.spent' : ''}${active ? '.active' : ''}`,
-          { title: eq.description, 'data-equipment': eq.id },
-          h('b', equipmentName(eq)),
-          h('span.badge.uses', `${eq.uses_left}/${eq.uses}`),
-          h('small.hint', equipmentHint(eq)),
-          plan !== 'passive' && usable.has(eq.id)
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'w-use',
-                  onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'equip', id: eq.id })),
-                },
-                active ? 'Anuluj' : 'Użyj',
-              )
-            : null,
-        );
-      }),
-    ),
   );
 }
 
@@ -497,38 +441,54 @@ function endView(ctx: WireTableCtx): HTMLElement | null {
   );
 }
 
+function rulesView(ctx: WireTableCtx): HTMLElement {
+  const notes = ruleNotes(ctx.state.view);
+  return h(
+    'details.w-rules',
+    {
+      open: rulesOpen,
+      ontoggle: (e: Event) => (rulesOpen = (e.target as HTMLDetailsElement).open),
+    },
+    h('summary', 'Zasady tej misji'),
+    ctx.mission ? missionCard(ctx.mission, 'table') : null,
+    h('h4.w-rules-sub', 'W skrócie, przy tym stole'),
+    h('ul', [
+      h('li', 'Trafione kable przecinają się parami; wygrywacie, gdy przetniecie wszystkie.'),
+      ...notes.map((n) => h('li', n)),
+    ]),
+  );
+}
+
 export function renderWireTable(ctx: WireTableCtx): HTMLElement {
   const v = ctx.state.view;
-  const rows = buildRows(v, ctx.text.name);
-  const picks = v.active === v.player && !v.outcome ? pickable(ctx.state.legal, ctx.ui, v.equipment, v.player) : new Set<string>();
-  const mine = v.active === v.player && !v.outcome;
-  const notes = ruleNotes(v);
+  const mineNow = v.active === v.player && !v.outcome;
+  const legal = ctx.state.legal;
+  const ok = mineNow ? pickable(legal, ctx.ui) : { targets: new Set<string>(), owns: new Set<string>() };
+  const picks: Picks = {
+    targets: ok.targets,
+    owns: ok.owns,
+    glowOwn: mineNow && nextStep(ctx.ui, legal) !== 'target',
+    dim: mineNow ? dimmedOwn(v, ctx.ui, legal) : new Set<string>(),
+    sel: new Set([...ctx.ui.picks, ...ctx.ui.owns].map(spotKey)),
+  };
   const missionTitle = ctx.mission ? missionName(ctx.mission) : v.mission;
+  const defs = h('div.w-defs');
+  defs.innerHTML = wireDefsSvg();
 
-  return h(
+  const main = h(
     'main.table.wire',
+    defs,
     endView(ctx) ??
       h(
-        `section.w-status${mine ? '.your-turn' : ''}`,
-        h(
-          'div',
-          h('div.phase', `Misja: ${missionTitle} · akcje: ${v.turn}`),
-          h('div.status-text', turnText(v, ctx.text)),
-        ),
-        failuresView(v),
+        `section.w-status${mineNow ? '.your-turn' : ''}`,
+        h('div', h('div.phase', `${missionTitle} · akcje: ${v.turn}`), h('div.status-text', turnText(v, ctx.text))),
       ),
-    equipmentView(ctx),
-    h('div.w-rows', rowOrder(rows, v.player).map((r) => rowView(r, picks, ctx))),
+    marksView(ctx),
+    tableView(ctx, picks),
     actionPanel(ctx),
     logView(ctx),
-    h(
-      'details.w-rules',
-      h('summary', 'Zasady tej misji'),
-      ctx.mission ? h('p.hint', missionDescription(ctx.mission)) : null,
-      h('ul', [
-        h('li', 'Trafione kable przecinają się parami; wygrywacie, gdy przetniecie wszystkie.'),
-        ...notes.map((n) => h('li', n)),
-      ]),
-    ),
+    rulesView(ctx),
   );
+  animate(main, v, ctx.room);
+  return main;
 }

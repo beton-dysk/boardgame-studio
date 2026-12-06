@@ -8,7 +8,7 @@
     },
     {
       "id": "example-twin-guess",
-      "description": "Example card: one guess may name two values you hold; it hits if the wire is either of them.",
+      "description": "Example card: one guess may name two of your own wires of different values; it hits if the wire has either value, and the own wire of that value is cut.",
       "uses": 1,
       "effect": {"type": "double_guess"}
     },

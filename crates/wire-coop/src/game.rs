@@ -1,18 +1,60 @@
 //! Rules of Wire Co-op: a cooperative wire-cutting deduction game for 2-5
 //! players (the ranges come from the mission data).
 //!
-//! Every player holds a row of face-down wires, sorted ascending by the sort
-//! position of the wire type, so a wire's place in the row leaks information.
+//! # Stands
+//!
+//! The wires sit on **stands**: face-down rows, each sorted ascending by the
+//! sort position of the wire type, so a wire's place in a stand leaks
+//! information. There are always four stands (five with five players), dealt
+//! round the table in seat order starting with the captain (seat 0):
+//!
+//! | players | stands per seat                                  |
+//! |---------|--------------------------------------------------|
+//! | 2       | seat 0: stands 0 and 2, seat 1: stands 1 and 3   |
+//! | 3       | seat 0: stands 0 and 3, seats 1 and 2: one each  |
+//! | 4       | one stand each                                   |
+//! | 5       | one stand each (five stands)                     |
+//!
+//! Every pointing targets a single stand (`SlotRef::stand`, not a seat), and
+//! nobody may point at their own stands. A player takes ONE main action per
+//! turn and may use any wire on any of their stands.
+//!
+//! # Setup marks and the token pool
+//!
+//! Before the first turn each player in seat order, starting with the
+//! captain, marks one of their own wires with a public info token that shows
+//! its value (one mark per player, whatever the number of stands). Special
+//! wires (no value) cannot be marked. A mission may switch the marks off
+//! (`rules.setup_marks`).
+//!
+//! There are two tokens per value for the **whole game**, and every token
+//! placement draws from that one pool: setup marks, the token a failed guess
+//! puts on the pointed-at wire, announcements and the wires that start face
+//! up. A token on a cut wire stays on the table, it is not returned. When
+//! the pool of a value is empty no token is placed: a setup mark of that
+//! value is illegal, and a failed guess at a wire of that value leaves it
+//! face down. That absence is public (the pool is in every view), so the
+//! table learns that the wire's value is one whose pool is empty. Wires
+//! without a value take no token from the pool.
+//!
+//! # Turns
+//!
 //! On a turn the active player does one **main action**:
 //!
-//! - **guess**: points at one uncut wire of another player and names a wire
-//!   type the actor holds uncut. If right, both wires are cut. If wrong, the
+//! - **guess**: points at one uncut wire on a stand of another player and at
+//!   one of their *own* uncut wires (stand and index), which names its type.
+//!   If the pointed-at wire has that type, both wires are cut. If not, the
 //!   shared failure counter advances and the pointed-at wire gets a public
 //!   info token showing its true type (revealing a wire that ends the game
-//!   loses at once),
+//!   loses at once). Naming the own wire up front means a hit cuts exactly
+//!   that wire and nobody can read anything into the timing of the choice,
 //! - **solo cut**: cuts every remaining uncut copy of a type, when the actor
 //!   holds all of them,
-//! - **double guess** (equipment): a guess that names two types.
+//! - **double guess** (equipment): a guess that names two own wires of
+//!   different types; the own wire whose type matched is cut,
+//! - **double detector** (helper card, once per player): points at two uncut
+//!   wires on one stand of another player and at one own wire; a hit if
+//!   either target has the own wire's type.
 //!
 //! Before the main action the active player may take any number of **free
 //! actions**, which do not end the turn: announce one of their own wires
@@ -24,10 +66,10 @@
 //! the mission's turn limit runs out, or nobody can act any more.
 
 use crate::data::{
-    resolve_sequence, resolve_wires, DataError, Effect, Equipment, Mission, MissionSet, Registry,
-    Toggles, WireType, DEFAULT_MISSION,
+    resolve_sequence, resolve_wires, DataError, Effect, Equipment, Helper, HelperEffect, HelperSet,
+    Mission, MissionSet, Registry, Toggles, WireType, DEFAULT_MISSION,
 };
-use crate::knowledge::Knowledge;
+use crate::knowledge::{Knowledge, SlotKnowledge};
 use engine::{Game, PlayerId, Rng};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -36,7 +78,24 @@ use std::sync::Arc;
 /// Index into the table of wire types of the mission (sorted by position).
 pub type WireId = usize;
 
-/// State of one wire in a row.
+/// Index of a stand.
+pub type StandId = usize;
+
+/// Info tokens per value for the whole game (one pool for every placement).
+pub const TOKENS_PER_VALUE: u32 = 2;
+
+/// Number of stands for `players` seats: always four, five with five players.
+pub fn stand_count(players: usize) -> usize {
+    players.max(4)
+}
+
+/// The seat that holds each stand: the stands are dealt round the table
+/// starting with the captain (seat 0).
+pub fn stand_owners(players: usize) -> Vec<PlayerId> {
+    (0..stand_count(players)).map(|s| s % players).collect()
+}
+
+/// State of one wire on a stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotState {
@@ -48,25 +107,26 @@ pub enum SlotState {
     Cut,
 }
 
-/// One wire of a row (full state).
+/// One wire of a stand (full state).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     pub wire: WireId,
     pub state: SlotState,
 }
 
-/// One wire of a row as a player sees it. `wire` is absent for the face-down
-/// wires of the other players (except the ones the player peeked at).
+/// One wire of a stand as a player sees it. `wire` is absent for the
+/// face-down wires of the other players (except the ones the player peeked
+/// at).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotView {
     pub state: SlotState,
     pub wire: Option<WireId>,
 }
 
-/// A place in the rows: a seat and the index into its sorted row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A place on the stands: a stand and the index into its sorted row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SlotRef {
-    pub player: PlayerId,
+    pub stand: StandId,
     pub slot: usize,
 }
 
@@ -89,6 +149,10 @@ pub struct Rules {
     pub turn_limit: Option<u32>,
     /// Players may announce one wire each.
     pub communication: bool,
+    /// Every player marks one own wire before the first turn.
+    pub setup_marks: bool,
+    /// Every player holds a helper card.
+    pub helpers: bool,
 }
 
 /// Why the team lost.
@@ -120,48 +184,46 @@ pub enum Outcome {
     Lost { cause: LossCause },
 }
 
-/// One player's move. The first three are main actions (they end the turn),
-/// the others are free actions. `card` indexes the equipment of the game.
+/// One player's move. `Mark` belongs to the setup, the next four are main
+/// actions (they end the turn), the others are free actions. `card` indexes
+/// the equipment of the game. `own` always names one of the actor's own uncut
+/// wires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    /// Point at `slot` of `target`'s row and name wire type `wire`, which the
-    /// actor holds uncut.
-    Guess {
-        target: PlayerId,
-        slot: usize,
-        wire: WireId,
-    },
+    /// Setup: put a public info token on the actor's own wire `own`.
+    Mark { own: SlotRef },
+    /// Point at `target` and name the type of the own wire `own`.
+    Guess { target: SlotRef, own: SlotRef },
     /// Cut all remaining uncut copies of `wire`, all held by the actor.
     SoloCut { wire: WireId },
-    /// Equipment `double_guess`: like a guess, but a hit if the wire is `wire`
-    /// or `other` (both held by the actor).
+    /// Equipment `double_guess`: like a guess, but a hit if the wire has the
+    /// type of `own` or of `other` (two own wires of different types).
     DoubleGuess {
         card: usize,
-        target: PlayerId,
-        slot: usize,
-        wire: WireId,
-        other: WireId,
+        target: SlotRef,
+        own: SlotRef,
+        other: SlotRef,
+    },
+    /// Helper `double_detector`: point at `a` and `b` (two uncut wires on one
+    /// stand of another player) and name the type of the own wire `own`.
+    /// `a` is the first pointed wire.
+    DoubleDetector {
+        a: SlotRef,
+        b: SlotRef,
+        own: SlotRef,
     },
     /// Mission rule `communication`: publicly announce the type of the
-    /// actor's own face-down wire at `slot`.
-    Announce { slot: usize },
+    /// actor's own face-down wire `own`.
+    Announce { own: SlotRef },
     /// Equipment `reveal_parity`.
-    RevealParity {
-        card: usize,
-        target: PlayerId,
-        slot: usize,
-    },
+    RevealParity { card: usize, target: SlotRef },
     /// Equipment `compare`: is wire `a` below wire `b`?
     Compare { card: usize, a: SlotRef, b: SlotRef },
     /// Equipment `swap_wires`: the two seats swap the two face-down wires.
     SwapWires { card: usize, a: SlotRef, b: SlotRef },
     /// Equipment `peek`: the actor secretly sees a face-down wire.
-    Peek {
-        card: usize,
-        target: PlayerId,
-        slot: usize,
-    },
+    Peek { card: usize, target: SlotRef },
 }
 
 impl Action {
@@ -182,14 +244,23 @@ impl Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// A guess. `wire` is the named type: always set on a hit, set on a miss
-    /// only when `public_claims` is on.
+    /// A setup mark: the token shows `wire`.
+    Mark {
+        actor: PlayerId,
+        own: SlotRef,
+        wire: WireId,
+    },
+    /// A guess. `own` is the pointed-at own wire. `wire` is the named type:
+    /// always set on a hit, set on a miss only when `public_claims` is on.
+    /// `no_token`: a miss that left the wire face down because the token pool
+    /// of its value is empty (the table learns that).
     Guess {
         actor: PlayerId,
-        target: PlayerId,
-        slot: usize,
+        target: SlotRef,
+        own: SlotRef,
         wire: Option<WireId>,
         hit: bool,
+        no_token: bool,
     },
     SoloCut {
         actor: PlayerId,
@@ -200,16 +271,31 @@ pub enum Event {
     /// `public_claims` is on); `cut` is the type that was cut on a hit.
     DoubleGuess {
         actor: PlayerId,
-        target: PlayerId,
-        slot: usize,
+        target: SlotRef,
+        own: [SlotRef; 2],
         wires: Option<[WireId; 2]>,
         hit: bool,
         cut: Option<WireId>,
+        no_token: bool,
     },
-    /// The actor announced the type of their own wire at `slot`.
+    /// The double detector of a helper. `wire` is the named type (always set
+    /// on a hit, on a miss only when `public_claims` is on); `cut` is the
+    /// target wire that was cut on a hit.
+    DoubleDetector {
+        actor: PlayerId,
+        a: SlotRef,
+        b: SlotRef,
+        own: SlotRef,
+        wire: Option<WireId>,
+        hit: bool,
+        cut: Option<SlotRef>,
+        no_token: bool,
+    },
+    /// The actor announced the type of their own wire `own` (it gets a token
+    /// when the pool of the value allows).
     Announce {
         actor: PlayerId,
-        slot: usize,
+        own: SlotRef,
         wire: WireId,
     },
     /// `reveal_parity`: the number of the wire modulo `modulus` (`None` for a
@@ -217,8 +303,7 @@ pub enum Event {
     Parity {
         actor: PlayerId,
         card: usize,
-        target: PlayerId,
-        slot: usize,
+        target: SlotRef,
         modulus: u32,
         residue: Option<u32>,
     },
@@ -236,10 +321,9 @@ pub enum Event {
     Peek {
         actor: PlayerId,
         card: usize,
-        target: PlayerId,
-        slot: usize,
+        target: SlotRef,
     },
-    /// `swap_wires`: slots as they were before the rows were sorted again.
+    /// `swap_wires`: slots as they were before the stands were sorted again.
     Swap {
         actor: PlayerId,
         card: usize,
@@ -250,22 +334,27 @@ pub enum Event {
     Absorb { card: usize },
 }
 
-/// Game setup choice: the wire registry, the mission to play and the
-/// equipment cards of the team.
+/// Game setup choice: the wire registry, the mission to play, the equipment
+/// cards of the team and the pool of helper cards.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub registry: Registry,
     pub mission: Mission,
     pub equipment: Vec<Equipment>,
+    /// Helper cards; player `p` gets one of them (a shuffled order). Unused
+    /// when the mission switches helpers off.
+    pub helpers: Vec<Helper>,
 }
 
 impl Config {
-    /// Config for `mission` with the built-in registry and no equipment.
+    /// Config for `mission` with the built-in registry and helpers and no
+    /// equipment.
     pub fn new(mission: Mission) -> Config {
         Config {
             registry: Registry::builtin(),
             mission,
             equipment: Vec::new(),
+            helpers: HelperSet::builtin().helpers,
         }
     }
 
@@ -298,7 +387,7 @@ pub enum WireError {
     },
     TooFewWires {
         wires: usize,
-        players: usize,
+        stands: usize,
     },
     BadDeal(String),
     GameOver,
@@ -313,8 +402,8 @@ impl fmt::Display for WireError {
             WireError::BadPlayerCount { players, min, max } => {
                 write!(f, "{players} players, the mission needs {min}-{max}")
             }
-            WireError::TooFewWires { wires, players } => {
-                write!(f, "{wires} wires cannot be dealt to {players} players")
+            WireError::TooFewWires { wires, stands } => {
+                write!(f, "{wires} wires cannot be dealt to {stands} stands")
             }
             WireError::BadDeal(m) => write!(f, "bad deal: {m}"),
             WireError::GameOver => write!(f, "the game is over"),
@@ -346,12 +435,29 @@ pub struct WireCoop {
     pub equipment: Arc<Vec<Equipment>>,
     /// Uses left per card.
     pub uses_left: Vec<u32>,
+    /// Helper cards in play (empty when the mission has no helpers).
+    pub helpers: Arc<Vec<Helper>>,
+    /// The helper card of each seat (an index into `helpers`).
+    pub helper_of: Vec<usize>,
+    /// Which seats used their helper already.
+    pub helper_used: Vec<bool>,
+    /// Number of seats.
+    pub players: usize,
+    /// The seat that holds each stand.
+    pub owners: Vec<PlayerId>,
     /// Which seats announced a wire already.
     pub announced: Vec<bool>,
     /// Secret looks (`peek`), each known to its viewer only.
     pub peeks: Vec<Peek>,
-    /// One sorted row per seat.
-    pub rows: Vec<Vec<Slot>>,
+    /// One sorted row per stand.
+    pub stands: Vec<Vec<Slot>>,
+    /// Info tokens left in the pool per wire type (0 for wires without a
+    /// value, which take no token from the pool).
+    pub tokens_left: Vec<u32>,
+    /// The setup marks are going on: `active` is the seat to mark.
+    pub marking: bool,
+    /// The seat that takes the first turn after the setup marks.
+    pub start: PlayerId,
     pub failures: u32,
     pub active: PlayerId,
     /// Main actions taken so far.
@@ -360,8 +466,8 @@ pub struct WireCoop {
     pub log: Vec<Event>,
 }
 
-/// What one player may know: own row, public reveals and tokens, the failure
-/// counter and the public log.
+/// What one player may know: own stands, public reveals and tokens, the
+/// failure counter and the public log.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub player: PlayerId,
@@ -373,21 +479,42 @@ pub struct View {
     pub rules: Rules,
     pub equipment: Arc<Vec<Equipment>>,
     pub uses_left: Vec<u32>,
+    pub helpers: Arc<Vec<Helper>>,
+    pub helper_of: Vec<usize>,
+    pub helper_used: Vec<bool>,
+    pub players: usize,
+    /// The seat that holds each stand.
+    pub owners: Vec<PlayerId>,
     pub announced: Vec<bool>,
+    /// Info tokens left in the pool per wire type.
+    pub tokens_left: Vec<u32>,
+    /// The setup marks are going on (`active` is the seat to mark).
+    pub marking: bool,
+    pub start: PlayerId,
     /// The player to act; absent when the game is over.
     pub active: Option<PlayerId>,
     pub turn: u32,
     pub outcome: Option<Outcome>,
-    pub rows: Vec<Vec<SlotView>>,
+    pub stands: Vec<Vec<SlotView>>,
     pub log: Vec<Event>,
 }
 
+impl View {
+    /// Whether `stand` belongs to the viewer.
+    pub fn is_own(&self, stand: StandId) -> bool {
+        self.owners[stand] == self.player
+    }
+}
+
 struct Setup {
+    players: usize,
+    owners: Vec<PlayerId>,
     wires: Arc<Vec<WireType>>,
     failure_limit: u32,
     toggles: Toggles,
     rules: Rules,
     equipment: Arc<Vec<Equipment>>,
+    helpers: Arc<Vec<Helper>>,
 }
 
 impl WireCoop {
@@ -401,38 +528,51 @@ impl WireCoop {
             });
         }
         let table = resolve_wires(&config.registry, &config.mission)?;
-        let wires: usize = table.iter().map(|t| t.copies as usize).sum();
-        if wires < num_players {
-            return Err(WireError::TooFewWires {
-                wires,
-                players: num_players,
-            });
-        }
         let def = &config.mission.rules;
+        let helpers = if def.helpers {
+            config.helpers.clone()
+        } else {
+            Vec::new()
+        };
         let rules = Rules {
             hidden_tokens: def.hidden_tokens,
             sequence: resolve_sequence(&table, &config.mission)?,
             turn_limit: def.turn_limit,
             communication: def.communication,
+            setup_marks: def.setup_marks,
+            helpers: !helpers.is_empty(),
         };
         let mut toggles = config.mission.toggles;
         toggles.solo_cut &= !def.no_solo_cut;
         Ok(Setup {
+            players: num_players,
+            owners: stand_owners(num_players),
             wires: Arc::new(table),
             failure_limit: config.mission.failure_limit_for(num_players),
             toggles,
             rules,
             equipment: Arc::new(config.equipment.clone()),
+            helpers: Arc::new(helpers),
         })
     }
 
-    fn from_rows(config: &Config, setup: Setup, rows: Vec<Vec<WireId>>, active: PlayerId) -> Self {
-        let players = rows.len();
-        let rows = rows
+    /// Builds the state from dealt stands (`stands[s]` lists the wires of
+    /// stand `s`); `helper_of` gives the helper card of each seat. The game
+    /// is not started yet: call [`WireCoop::begin`].
+    fn from_stands(
+        config: &Config,
+        setup: Setup,
+        stands: Vec<Vec<WireId>>,
+        start: PlayerId,
+        helper_of: Vec<usize>,
+    ) -> Self {
+        let players = setup.players;
+        let stands = stands
             .into_iter()
-            .map(|mut row| {
-                row.sort_unstable();
-                row.into_iter()
+            .map(|mut stand| {
+                stand.sort_unstable();
+                stand
+                    .into_iter()
                     .map(|wire| Slot {
                         wire,
                         state: SlotState::Hidden,
@@ -440,7 +580,23 @@ impl WireCoop {
                     .collect()
             })
             .collect();
-        let mut game = WireCoop {
+        let tokens_left = setup
+            .wires
+            .iter()
+            .map(|t| {
+                if t.value.is_some() {
+                    TOKENS_PER_VALUE
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let helper_of = if setup.rules.helpers {
+            helper_of
+        } else {
+            Vec::new()
+        };
+        WireCoop {
             mission: config.mission.id.clone(),
             wires: setup.wires,
             failure_limit: setup.failure_limit,
@@ -448,28 +604,61 @@ impl WireCoop {
             rules: setup.rules,
             uses_left: setup.equipment.iter().map(|c| c.uses).collect(),
             equipment: setup.equipment,
+            helpers: setup.helpers,
+            helper_used: vec![false; helper_of.len()],
+            helper_of,
+            players,
+            owners: setup.owners,
             announced: vec![false; players],
             peeks: Vec::new(),
-            rows,
+            stands,
+            tokens_left,
+            marking: false,
+            start,
             failures: 0,
-            active,
+            active: start,
             turn: 0,
             outcome: None,
             log: Vec::new(),
-        };
-        game.settle_active(active);
-        game
+        }
     }
 
-    /// Starts a game with a chosen deal instead of a random one: `deal[p]`
-    /// lists the wire keys (`number:3`, `hazard:3.5`) of seat `p`; seat 0
-    /// acts first. Nothing starts face up. Used for tests and puzzles.
-    pub fn new_with_deal(config: &Config, deal: &[Vec<&str>]) -> Result<Self, WireError> {
-        let setup = Self::setup(config, deal.len())?;
+    /// Starts the game: the setup marks first (when the mission has them and
+    /// somebody can mark), else the first turn.
+    fn begin(&mut self) {
+        if self.rules.setup_marks {
+            if let Some(p) = self.next_marker(0) {
+                self.marking = true;
+                self.active = p;
+                return;
+            }
+        }
+        self.marking = false;
+        self.settle_active(self.start);
+    }
+
+    /// Starts a game with a chosen deal instead of a random one: `deal[s]`
+    /// lists the wire keys (`number:3`, `hazard:3.5`) of stand `s` (there must
+    /// be [`stand_count`] stands); seat 0 acts first, and seat `p` holds
+    /// helper card `p` of the config. Nothing starts face up. Used for tests
+    /// and puzzles.
+    pub fn new_with_deal(
+        config: &Config,
+        players: usize,
+        deal: &[Vec<&str>],
+    ) -> Result<Self, WireError> {
+        let setup = Self::setup(config, players)?;
+        if deal.len() != setup.owners.len() {
+            return Err(WireError::BadDeal(format!(
+                "{players} players have {} stands, the deal has {}",
+                setup.owners.len(),
+                deal.len()
+            )));
+        }
         let mut left: Vec<u32> = setup.wires.iter().map(|t| t.copies).collect();
-        let mut rows = Vec::new();
+        let mut stands = Vec::new();
         for keys in deal {
-            let mut row = Vec::new();
+            let mut stand = Vec::new();
             for key in keys {
                 let Some(id) = setup.wires.iter().position(|t| t.key == *key) else {
                     return Err(WireError::BadDeal(format!("unknown wire `{key}`")));
@@ -478,9 +667,9 @@ impl WireCoop {
                     return Err(WireError::BadDeal(format!("too many `{key}`")));
                 }
                 left[id] -= 1;
-                row.push(id);
+                stand.push(id);
             }
-            rows.push(row);
+            stands.push(stand);
         }
         if let Some(id) = left.iter().position(|&n| n > 0) {
             return Err(WireError::BadDeal(format!(
@@ -488,27 +677,63 @@ impl WireCoop {
                 setup.wires[id].key
             )));
         }
-        Ok(Self::from_rows(config, setup, rows, 0))
+        let cards = setup.helpers.len().max(1);
+        let helper_of = (0..players).map(|p| p % cards).collect();
+        let mut game = Self::from_stands(config, setup, stands, 0, helper_of);
+        game.begin();
+        Ok(game)
+    }
+
+    /// The seat that holds `stand`.
+    pub fn owner(&self, stand: StandId) -> PlayerId {
+        self.owners[stand]
+    }
+
+    /// The stands of `player`, in order.
+    pub fn stands_of(&self, player: PlayerId) -> Vec<StandId> {
+        stands_of(&self.owners, player)
     }
 
     /// Uncut wires (hidden or marked) of `player` that have type `wire`.
     pub fn held(&self, player: PlayerId, wire: WireId) -> u32 {
-        self.rows[player]
+        self.stands_of(player)
+            .into_iter()
+            .map(|s| {
+                self.stands[s]
+                    .iter()
+                    .filter(|x| x.wire == wire && x.state != SlotState::Cut)
+                    .count() as u32
+            })
+            .sum()
+    }
+
+    /// Uncut copies of `wire` over all stands.
+    pub fn remaining(&self, wire: WireId) -> u32 {
+        self.stands
             .iter()
+            .flatten()
             .filter(|s| s.wire == wire && s.state != SlotState::Cut)
             .count() as u32
     }
 
-    /// Uncut copies of `wire` over all rows.
-    pub fn remaining(&self, wire: WireId) -> u32 {
-        (0..self.rows.len()).map(|p| self.held(p, wire)).sum()
-    }
-
     /// Whether `viewer` has peeked at that wire.
-    pub fn peeked(&self, viewer: PlayerId, player: PlayerId, slot: usize) -> bool {
+    pub fn peeked(&self, viewer: PlayerId, at: SlotRef) -> bool {
         self.peeks
             .iter()
-            .any(|k| k.viewer == viewer && k.target.player == player && k.target.slot == slot)
+            .any(|k| k.viewer == viewer && k.target == at)
+    }
+
+    /// The slot at `r`, if it exists.
+    fn slot_at(&self, r: SlotRef) -> Option<&Slot> {
+        self.stands.get(r.stand).and_then(|s| s.get(r.slot))
+    }
+
+    /// The helper ability `player` can use now, if any.
+    pub fn helper_ready(&self, player: PlayerId) -> Option<HelperEffect> {
+        if self.helper_used.get(player).copied().unwrap_or(true) {
+            return None;
+        }
+        Some(self.helpers[self.helper_of[player]].effect)
     }
 
     /// Bit set of the wire types that may be named now: nameable ones whose
@@ -546,29 +771,32 @@ impl WireCoop {
             .collect()
     }
 
-    /// Wire types `player` holds uncut and may name now.
-    fn nameable_held(&self, player: PlayerId, mask: u128) -> Vec<WireId> {
-        let mut types: Vec<WireId> = self.rows[player]
-            .iter()
-            .filter(|s| s.state != SlotState::Cut && mask & (1 << s.wire) != 0)
-            .map(|s| s.wire)
-            .collect();
-        types.dedup(); // rows are sorted
-        types
+    /// The uncut own wires of `player` that may be named now.
+    fn own_wires(&self, player: PlayerId, mask: u128) -> Vec<SlotRef> {
+        let mut out = Vec::new();
+        for stand in self.stands_of(player) {
+            for (slot, s) in self.stands[stand].iter().enumerate() {
+                if s.state != SlotState::Cut && mask & (1 << s.wire) != 0 {
+                    out.push(SlotRef { stand, slot });
+                }
+            }
+        }
+        out
     }
 
     fn can_act(&self, player: PlayerId) -> bool {
         let mask = self.nameable_mask();
-        if self.nameable_held(player, mask).is_empty() {
+        if self.own_wires(player, mask).is_empty() {
             return false;
         }
-        let someone_else = (0..self.rows.len())
-            .any(|q| q != player && self.rows[q].iter().any(|s| s.state != SlotState::Cut));
+        let someone_else = self.stands.iter().enumerate().any(|(s, stand)| {
+            self.owners[s] != player && stand.iter().any(|x| x.state != SlotState::Cut)
+        });
         someone_else || !self.solo_cuts(player, mask).is_empty()
     }
 
     fn all_required_cut(&self) -> bool {
-        self.rows
+        self.stands
             .iter()
             .flatten()
             .all(|s| s.state == SlotState::Cut || !self.wires[s.wire].must_cut())
@@ -583,7 +811,7 @@ impl WireCoop {
             self.outcome = Some(Outcome::Won);
             return;
         }
-        let n = self.rows.len();
+        let n = self.players;
         for step in 0..n {
             let p = (from + step) % n;
             if self.can_act(p) {
@@ -596,21 +824,77 @@ impl WireCoop {
         });
     }
 
+    /// Whether `own` is an own wire of `player` that a setup mark may mark.
+    fn markable(&self, player: PlayerId, own: SlotRef) -> bool {
+        self.owners.get(own.stand) == Some(&player)
+            && self.slot_at(own).is_some_and(|s| {
+                s.state == SlotState::Hidden
+                    && self.wires[s.wire].value.is_some()
+                    && self.tokens_left[s.wire] > 0
+            })
+    }
+
+    /// Whether a token can be placed on the wire of type `wire`: wires
+    /// without a value take no token from the pool.
+    fn token_available(&self, wire: WireId) -> bool {
+        self.wires[wire].value.is_none() || self.tokens_left[wire] > 0
+    }
+
+    /// Puts a public info token on the face-down wire at `r`, if the pool of
+    /// its value has one left. Returns whether a token was placed.
+    fn place_token(&mut self, r: SlotRef) -> bool {
+        let wire = self.wire_at(r);
+        if self.stands[r.stand][r.slot].state != SlotState::Hidden || !self.token_available(wire) {
+            return false;
+        }
+        if self.wires[wire].value.is_some() {
+            self.tokens_left[wire] -= 1;
+        }
+        self.stands[r.stand][r.slot].state = SlotState::Marked;
+        true
+    }
+
+    /// Whether a failed guess at `target` leaves the wire face down only
+    /// because the pool of its value is empty (a public tell).
+    fn token_blocked(&self, target: SlotRef) -> bool {
+        !self.rules.hidden_tokens
+            && self
+                .slot_at(target)
+                .is_some_and(|s| s.state == SlotState::Hidden && !self.token_available(s.wire))
+    }
+
+    /// Every wire `player` may mark now.
+    fn markable_wires(&self, player: PlayerId) -> Vec<SlotRef> {
+        let mut out = Vec::new();
+        for stand in self.stands_of(player) {
+            for slot in 0..self.stands[stand].len() {
+                let r = SlotRef { stand, slot };
+                if self.markable(player, r) {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    /// The first seat from `from` on that can still mark a wire.
+    fn next_marker(&self, from: PlayerId) -> Option<PlayerId> {
+        (from..self.players).find(|&p| !self.markable_wires(p).is_empty())
+    }
+
     /// Whether `r` is a face-down wire that nobody has marked.
     fn is_hidden(&self, r: SlotRef) -> bool {
-        self.rows
-            .get(r.player)
-            .and_then(|row| row.get(r.slot))
+        self.slot_at(r)
             .is_some_and(|s| s.state == SlotState::Hidden)
     }
 
     /// Every face-down (hidden) wire.
     fn hidden_refs(&self) -> Vec<SlotRef> {
         let mut refs = Vec::new();
-        for (player, row) in self.rows.iter().enumerate() {
+        for (stand, row) in self.stands.iter().enumerate() {
             for (slot, s) in row.iter().enumerate() {
                 if s.state == SlotState::Hidden {
-                    refs.push(SlotRef { player, slot });
+                    refs.push(SlotRef { stand, slot });
                 }
             }
         }
@@ -628,17 +912,17 @@ impl WireCoop {
         Ok(eq.effect)
     }
 
-    /// Checks the target of a guess: another seat's uncut wire.
-    fn check_target(
-        &self,
-        player: PlayerId,
-        target: PlayerId,
-        slot: usize,
-    ) -> Result<(), WireError> {
-        if target >= self.rows.len() || target == player {
-            return Err(WireError::Illegal("target must be another seat".into()));
+    /// Checks the target of a guess: an uncut wire on a stand of another seat.
+    fn check_target(&self, player: PlayerId, target: SlotRef) -> Result<(), WireError> {
+        if target.stand >= self.stands.len() || self.owners[target.stand] == player {
+            return Err(WireError::Illegal(
+                "target must be on a stand of another seat".into(),
+            ));
         }
-        if slot >= self.rows[target].len() || self.rows[target][slot].state == SlotState::Cut {
+        if self
+            .slot_at(target)
+            .is_none_or(|s| s.state == SlotState::Cut)
+        {
             return Err(WireError::Illegal(
                 "target wire is not an uncut wire".into(),
             ));
@@ -646,19 +930,33 @@ impl WireCoop {
         Ok(())
     }
 
-    /// Checks the target of an information card: another seat's face-down
-    /// wire that the actor does not know yet.
-    fn check_unknown(
-        &self,
-        player: PlayerId,
-        target: PlayerId,
-        slot: usize,
-    ) -> Result<(), WireError> {
-        let r = SlotRef {
-            player: target,
-            slot,
+    /// Checks a named own wire: an uncut wire of the actor whose type may be
+    /// named now. Returns the type.
+    fn check_own(&self, player: PlayerId, own: SlotRef, mask: u128) -> Result<WireId, WireError> {
+        let bad = |m: &str| Err(WireError::Illegal(m.to_string()));
+        if self.owners.get(own.stand) != Some(&player) {
+            return bad("the named wire must be on a stand of the actor");
+        }
+        let Some(s) = self.slot_at(own) else {
+            return bad("the named wire does not exist");
         };
-        if target == player || !self.is_hidden(r) || self.peeked(player, target, slot) {
+        if s.state == SlotState::Cut {
+            return bad("the named wire is cut already");
+        }
+        if mask & (1 << s.wire) == 0 {
+            return bad("that wire cannot be named now");
+        }
+        Ok(s.wire)
+    }
+
+    /// Checks the target of an information card: a face-down wire on a stand
+    /// of another seat that the actor does not know yet.
+    fn check_unknown(&self, player: PlayerId, target: SlotRef) -> Result<(), WireError> {
+        if target.stand >= self.stands.len()
+            || self.owners[target.stand] == player
+            || !self.is_hidden(target)
+            || self.peeked(player, target)
+        {
             return Err(WireError::Illegal(
                 "target must be an unknown face-down wire of another seat".into(),
             ));
@@ -668,23 +966,27 @@ impl WireCoop {
 
     fn check(&self, player: PlayerId, action: &Action) -> Result<(), WireError> {
         let bad = |m: &str| Err(WireError::Illegal(m.to_string()));
+        if self.marking {
+            return match *action {
+                Action::Mark { own } if self.markable(player, own) => Ok(()),
+                Action::Mark { .. } => {
+                    bad("a mark needs an own face-down wire with a number and a free token")
+                }
+                _ => bad("the setup marks come first"),
+            };
+        }
         let mask = self.nameable_mask();
-        let named = |w: WireId| w < self.wires.len() && mask & (1 << w) != 0;
         match *action {
-            Action::Guess { target, slot, wire } => {
-                self.check_target(player, target, slot)?;
-                if !named(wire) {
-                    return bad("that wire cannot be named now");
-                }
-                if self.held(player, wire) == 0 {
-                    return bad("the actor does not hold that wire");
-                }
+            Action::Mark { .. } => bad("the setup marks are over")?,
+            Action::Guess { target, own } => {
+                self.check_target(player, target)?;
+                self.check_own(player, own, mask)?;
             }
             Action::SoloCut { wire } => {
                 if !self.toggles.solo_cut {
                     return bad("solo cuts are off in this mission");
                 }
-                if !named(wire) {
+                if wire >= self.wires.len() || mask & (1 << wire) == 0 {
                     return bad("that wire cannot be named now");
                 }
                 let held = self.held(player, wire);
@@ -695,46 +997,55 @@ impl WireCoop {
             Action::DoubleGuess {
                 card,
                 target,
-                slot,
-                wire,
+                own,
                 other,
             } => {
                 if !matches!(self.card_effect(card)?, Effect::DoubleGuess {}) {
                     return bad("that card is not a double guess");
                 }
-                self.check_target(player, target, slot)?;
-                if wire == other {
-                    return bad("a double guess names two different wires");
-                }
-                if !named(wire) || !named(other) {
-                    return bad("that wire cannot be named now");
-                }
-                if self.held(player, wire) == 0 || self.held(player, other) == 0 {
-                    return bad("the actor does not hold that wire");
+                self.check_target(player, target)?;
+                let w = self.check_own(player, own, mask)?;
+                let v = self.check_own(player, other, mask)?;
+                if own == other || w == v {
+                    return bad("a double guess names two own wires of different types");
                 }
             }
-            Action::Announce { slot } => {
+            Action::DoubleDetector { a, b, own } => {
+                if !matches!(
+                    self.helper_ready(player),
+                    Some(HelperEffect::DoubleDetector {})
+                ) {
+                    return bad("the actor has no double detector to use");
+                }
+                self.check_target(player, a)?;
+                self.check_target(player, b)?;
+                if a.stand != b.stand || a.slot == b.slot {
+                    return bad("the detector needs two different wires on one stand");
+                }
+                self.check_own(player, own, mask)?;
+            }
+            Action::Announce { own } => {
                 if !self.rules.communication {
                     return bad("announcements are off in this mission");
                 }
                 if self.announced[player] {
                     return bad("the actor announced a wire already");
                 }
-                if !self.is_hidden(SlotRef { player, slot }) {
-                    return bad("only a face-down wire can be announced");
+                if self.owners.get(own.stand) != Some(&player) || !self.is_hidden(own) {
+                    return bad("only an own face-down wire can be announced");
                 }
             }
-            Action::RevealParity { card, target, slot } => {
+            Action::RevealParity { card, target } => {
                 if !matches!(self.card_effect(card)?, Effect::RevealParity { .. }) {
                     return bad("that card does not reveal parity");
                 }
-                self.check_unknown(player, target, slot)?;
+                self.check_unknown(player, target)?;
             }
-            Action::Peek { card, target, slot } => {
+            Action::Peek { card, target } => {
                 if !matches!(self.card_effect(card)?, Effect::Peek {}) {
                     return bad("that card is not a peek");
                 }
-                self.check_unknown(player, target, slot)?;
+                self.check_unknown(player, target)?;
             }
             Action::Compare { card, a, b } => {
                 if !matches!(self.card_effect(card)?, Effect::Compare { .. }) {
@@ -743,7 +1054,7 @@ impl WireCoop {
                 if a == b || !self.is_hidden(a) || !self.is_hidden(b) {
                     return bad("compare needs two different face-down wires");
                 }
-                if a.player == player && b.player == player {
+                if self.owners[a.stand] == player && self.owners[b.stand] == player {
                     return bad("compare needs a wire of another seat");
                 }
             }
@@ -751,25 +1062,17 @@ impl WireCoop {
                 if !matches!(self.card_effect(card)?, Effect::SwapWires {}) {
                     return bad("that card does not swap wires");
                 }
-                if a.player == b.player || !self.is_hidden(a) || !self.is_hidden(b) {
+                // Check the wires first: `is_hidden` also rejects stands that
+                // do not exist, so the owner lookups below cannot go out of range.
+                if !self.is_hidden(a)
+                    || !self.is_hidden(b)
+                    || self.owners[a.stand] == self.owners[b.stand]
+                {
                     return bad("swap needs face-down wires of two different seats");
                 }
             }
         }
         Ok(())
-    }
-
-    /// Index of the copy of `wire` the actor cuts: a face-down one if any
-    /// (it reveals new information), else a marked one.
-    fn own_copy(&self, player: PlayerId, wire: WireId) -> usize {
-        let row = &self.rows[player];
-        row.iter()
-            .position(|s| s.wire == wire && s.state == SlotState::Hidden)
-            .or_else(|| {
-                row.iter()
-                    .position(|s| s.wire == wire && s.state == SlotState::Marked)
-            })
-            .expect("checked: the actor holds the wire")
     }
 
     /// Uses an `absorb_failure` card if one has a use left.
@@ -783,15 +1086,14 @@ impl WireCoop {
         true
     }
 
-    /// A wrong guess at `slot` of `target`, whose wire is really `actual`.
-    fn miss(&mut self, target: PlayerId, slot: usize, actual: WireId) {
+    /// A wrong guess at `target`, whose wire is really `actual`.
+    fn miss(&mut self, target: SlotRef, actual: WireId) {
         let hazard = self.wires[actual].ends_game_on_cut;
         if hazard || !self.absorb() {
             self.failures += 1;
         }
-        let s = &mut self.rows[target][slot];
-        if !self.rules.hidden_tokens && s.state == SlotState::Hidden {
-            s.state = SlotState::Marked;
+        if !self.rules.hidden_tokens {
+            self.place_token(target);
         }
         if hazard {
             self.outcome = Some(Outcome::Lost {
@@ -804,39 +1106,38 @@ impl WireCoop {
         }
     }
 
-    /// Cuts the wire of `target`'s `slot` and the actor's copy of `wire`.
-    fn cut_pair(&mut self, player: PlayerId, target: PlayerId, slot: usize, wire: WireId) {
-        let own = self.own_copy(player, wire);
-        self.rows[target][slot].state = SlotState::Cut;
-        self.rows[player][own].state = SlotState::Cut;
+    fn cut(&mut self, r: SlotRef) {
+        self.stands[r.stand][r.slot].state = SlotState::Cut;
+    }
+
+    fn wire_at(&self, r: SlotRef) -> WireId {
+        self.stands[r.stand][r.slot].wire
     }
 
     /// Applies a free action (already checked).
     fn apply_free(&mut self, player: PlayerId, action: Action) {
         match action {
-            Action::Announce { slot } => {
-                let wire = self.rows[player][slot].wire;
-                self.rows[player][slot].state = SlotState::Marked;
+            Action::Announce { own } => {
+                let wire = self.wire_at(own);
+                // Said aloud either way; the token needs a free one in the pool.
+                self.place_token(own);
                 self.announced[player] = true;
                 self.log.push(Event::Announce {
                     actor: player,
-                    slot,
+                    own,
                     wire,
                 });
             }
-            Action::RevealParity { card, target, slot } => {
+            Action::RevealParity { card, target } => {
                 self.uses_left[card] -= 1;
                 let Effect::RevealParity { modulus } = self.equipment[card].effect else {
                     unreachable!("checked: a parity card")
                 };
-                let residue = self.wires[self.rows[target][slot].wire]
-                    .value
-                    .map(|v| v % modulus);
+                let residue = self.wires[self.wire_at(target)].value.map(|v| v % modulus);
                 self.log.push(Event::Parity {
                     actor: player,
                     card,
                     target,
-                    slot,
                     modulus,
                     residue,
                 });
@@ -846,10 +1147,7 @@ impl WireCoop {
                 let Effect::Compare { or_equal } = self.equipment[card].effect else {
                     unreachable!("checked: a compare card")
                 };
-                let (wa, wb) = (
-                    self.rows[a.player][a.slot].wire,
-                    self.rows[b.player][b.slot].wire,
-                );
+                let (wa, wb) = (self.wire_at(a), self.wire_at(b));
                 self.log.push(Event::Compare {
                     actor: player,
                     card,
@@ -859,35 +1157,28 @@ impl WireCoop {
                     holds: if or_equal { wa <= wb } else { wa < wb },
                 });
             }
-            Action::Peek { card, target, slot } => {
+            Action::Peek { card, target } => {
                 self.uses_left[card] -= 1;
                 self.peeks.push(Peek {
                     viewer: player,
-                    target: SlotRef {
-                        player: target,
-                        slot,
-                    },
+                    target,
                 });
                 self.log.push(Event::Peek {
                     actor: player,
                     card,
                     target,
-                    slot,
                 });
             }
             Action::SwapWires { card, a, b } => {
                 self.uses_left[card] -= 1;
-                let (wa, wb) = (
-                    self.rows[a.player][a.slot].wire,
-                    self.rows[b.player][b.slot].wire,
-                );
-                self.rows[a.player][a.slot].wire = wb;
-                self.rows[b.player][b.slot].wire = wa;
+                let (wa, wb) = (self.wire_at(a), self.wire_at(b));
+                self.stands[a.stand][a.slot].wire = wb;
+                self.stands[b.stand][b.slot].wire = wa;
                 // Stable: equal wires keep their order.
-                self.rows[a.player].sort_by_key(|s| s.wire);
-                self.rows[b.player].sort_by_key(|s| s.wire);
+                self.stands[a.stand].sort_by_key(|s| s.wire);
+                self.stands[b.stand].sort_by_key(|s| s.wire);
                 self.peeks
-                    .retain(|k| k.target.player != a.player && k.target.player != b.player);
+                    .retain(|k| k.target.stand != a.stand && k.target.stand != b.stand);
                 self.log.push(Event::Swap {
                     actor: player,
                     card,
@@ -895,11 +1186,38 @@ impl WireCoop {
                     b,
                 });
             }
-            Action::Guess { .. } | Action::SoloCut { .. } | Action::DoubleGuess { .. } => {
+            Action::Mark { .. }
+            | Action::Guess { .. }
+            | Action::SoloCut { .. }
+            | Action::DoubleGuess { .. }
+            | Action::DoubleDetector { .. } => {
                 unreachable!("not a free action")
             }
         }
     }
+
+    /// Applies a setup mark (already checked) and moves on to the next
+    /// marker, or to the first turn.
+    fn apply_mark(&mut self, player: PlayerId, own: SlotRef) {
+        let wire = self.wire_at(own);
+        self.place_token(own);
+        self.log.push(Event::Mark {
+            actor: player,
+            own,
+            wire,
+        });
+        match self.next_marker(player + 1) {
+            Some(next) => self.active = next,
+            None => {
+                self.marking = false;
+                self.settle_active(self.start);
+            }
+        }
+    }
+}
+
+fn stands_of(owners: &[PlayerId], player: PlayerId) -> Vec<StandId> {
+    (0..owners.len()).filter(|&s| owners[s] == player).collect()
 }
 
 impl Game for WireCoop {
@@ -910,33 +1228,55 @@ impl Game for WireCoop {
 
     fn new_game(config: &Config, num_players: usize, seed: u64) -> Result<Self, WireError> {
         let setup = Self::setup(config, num_players)?;
+        // A random deal gives every stand a wire.
+        let wires: usize = setup.wires.iter().map(|t| t.copies as usize).sum();
+        if wires < setup.owners.len() {
+            return Err(WireError::TooFewWires {
+                wires,
+                stands: setup.owners.len(),
+            });
+        }
         let mut deck: Vec<WireId> = Vec::new();
         for (id, t) in setup.wires.iter().enumerate() {
             deck.extend(std::iter::repeat_n(id, t.copies as usize));
         }
         let mut rng = Rng::seed_from_u64(seed);
         rng.shuffle(&mut deck);
-        let mut rows = vec![Vec::new(); num_players];
+        let stand_total = setup.owners.len();
+        let mut stands = vec![Vec::new(); stand_total];
         for (i, wire) in deck.into_iter().enumerate() {
-            rows[i % num_players].push(wire);
+            stands[i % stand_total].push(wire);
         }
         let first = rng.below(num_players);
-        let mut game = Self::from_rows(config, setup, rows, first);
+        let mut cards: Vec<usize> = (0..setup.helpers.len()).collect();
+        rng.shuffle(&mut cards);
+        let helper_of = (0..num_players)
+            .map(|p| cards.get(p % cards.len().max(1)).copied().unwrap_or(0))
+            .collect();
+        let mut game = Self::from_stands(config, setup, stands, first, helper_of);
         let face_up = config.mission.setup.face_up_start as usize;
         if face_up > 0 {
-            for row in game.rows.iter_mut() {
-                let mut order: Vec<usize> = (0..row.len()).collect();
+            for st in 0..game.stands.len() {
+                let mut order: Vec<usize> = (0..game.stands[st].len()).collect();
                 rng.shuffle(&mut order);
-                for &i in order.iter().take(face_up) {
-                    row[i].state = SlotState::Marked;
+                // Face-up wires take their tokens from the pool too.
+                let mut placed = 0;
+                for i in order {
+                    if placed == face_up {
+                        break;
+                    }
+                    if game.place_token(SlotRef { stand: st, slot: i }) {
+                        placed += 1;
+                    }
                 }
             }
         }
+        game.begin();
         Ok(game)
     }
 
     fn num_players(&self) -> usize {
-        self.rows.len()
+        self.players
     }
 
     fn to_act(&self) -> Vec<PlayerId> {
@@ -951,21 +1291,35 @@ impl Game for WireCoop {
         if self.outcome.is_some() || player != self.active {
             return Vec::new();
         }
+        if self.marking {
+            return self
+                .markable_wires(player)
+                .into_iter()
+                .map(|own| Action::Mark { own })
+                .collect();
+        }
         let mask = self.nameable_mask();
         let mut actions: Vec<Action> = self
             .solo_cuts(player, mask)
             .into_iter()
             .map(|wire| Action::SoloCut { wire })
             .collect();
-        let held = self.nameable_held(player, mask);
-        for target in (0..self.rows.len()).filter(|&q| q != player) {
-            for (slot, s) in self.rows[target].iter().enumerate() {
-                if s.state == SlotState::Cut {
-                    continue;
+        let own = self.own_wires(player, mask);
+        // Uncut wires on the stands of the others.
+        let mut targets: Vec<SlotRef> = Vec::new();
+        for (stand, row) in self.stands.iter().enumerate() {
+            if self.owners[stand] == player {
+                continue;
+            }
+            for (slot, s) in row.iter().enumerate() {
+                if s.state != SlotState::Cut {
+                    targets.push(SlotRef { stand, slot });
                 }
-                for &wire in &held {
-                    actions.push(Action::Guess { target, slot, wire });
-                }
+            }
+        }
+        for &target in &targets {
+            for &o in &own {
+                actions.push(Action::Guess { target, own: o });
             }
         }
         // Double guesses.
@@ -973,18 +1327,14 @@ impl Game for WireCoop {
             if self.uses_left[card] == 0 || !matches!(eq.effect, Effect::DoubleGuess {}) {
                 continue;
             }
-            for target in (0..self.rows.len()).filter(|&q| q != player) {
-                for (slot, s) in self.rows[target].iter().enumerate() {
-                    if s.state == SlotState::Cut {
-                        continue;
-                    }
-                    for (i, &wire) in held.iter().enumerate() {
-                        for &other in &held[i + 1..] {
+            for &target in &targets {
+                for (i, &o) in own.iter().enumerate() {
+                    for &other in &own[i + 1..] {
+                        if self.wire_at(o) != self.wire_at(other) {
                             actions.push(Action::DoubleGuess {
                                 card,
                                 target,
-                                slot,
-                                wire,
+                                own: o,
                                 other,
                             });
                         }
@@ -992,11 +1342,31 @@ impl Game for WireCoop {
                 }
             }
         }
+        // The double detector of the helper card.
+        if matches!(
+            self.helper_ready(player),
+            Some(HelperEffect::DoubleDetector {})
+        ) {
+            for (i, &a) in targets.iter().enumerate() {
+                for &b in &targets[i + 1..] {
+                    if a.stand != b.stand {
+                        break; // `targets` is ordered by stand
+                    }
+                    for &o in &own {
+                        actions.push(Action::DoubleDetector { a, b, own: o });
+                    }
+                }
+            }
+        }
         // Free actions.
         if self.rules.communication && !self.announced[player] {
-            for (slot, s) in self.rows[player].iter().enumerate() {
-                if s.state == SlotState::Hidden {
-                    actions.push(Action::Announce { slot });
+            for stand in self.stands_of(player) {
+                for (slot, s) in self.stands[stand].iter().enumerate() {
+                    if s.state == SlotState::Hidden {
+                        actions.push(Action::Announce {
+                            own: SlotRef { stand, slot },
+                        });
+                    }
                 }
             }
         }
@@ -1004,7 +1374,7 @@ impl Game for WireCoop {
         let unknown: Vec<SlotRef> = hidden
             .iter()
             .copied()
-            .filter(|r| r.player != player && !self.peeked(player, r.player, r.slot))
+            .filter(|r| self.owners[r.stand] != player && !self.peeked(player, *r))
             .collect();
         for (card, eq) in self.equipment.iter().enumerate() {
             if self.uses_left[card] == 0 {
@@ -1012,27 +1382,19 @@ impl Game for WireCoop {
             }
             match eq.effect {
                 Effect::RevealParity { .. } => {
-                    for r in &unknown {
-                        actions.push(Action::RevealParity {
-                            card,
-                            target: r.player,
-                            slot: r.slot,
-                        });
+                    for &target in &unknown {
+                        actions.push(Action::RevealParity { card, target });
                     }
                 }
                 Effect::Peek {} => {
-                    for r in &unknown {
-                        actions.push(Action::Peek {
-                            card,
-                            target: r.player,
-                            slot: r.slot,
-                        });
+                    for &target in &unknown {
+                        actions.push(Action::Peek { card, target });
                     }
                 }
                 Effect::Compare { .. } => {
                     for (i, &a) in hidden.iter().enumerate() {
                         for &b in &hidden[i + 1..] {
-                            if a.player != player || b.player != player {
+                            if self.owners[a.stand] != player || self.owners[b.stand] != player {
                                 actions.push(Action::Compare { card, a, b });
                             }
                         }
@@ -1041,7 +1403,7 @@ impl Game for WireCoop {
                 Effect::SwapWires {} => {
                     for (i, &a) in hidden.iter().enumerate() {
                         for &b in &hidden[i + 1..] {
-                            if a.player != b.player {
+                            if self.owners[a.stand] != self.owners[b.stand] {
                                 actions.push(Action::SwapWires { card, a, b });
                             }
                         }
@@ -1066,6 +1428,10 @@ impl Game for WireCoop {
         }
         self.check(player, action)?;
         let action = *action;
+        if let Action::Mark { own } = action {
+            self.apply_mark(player, own);
+            return Ok(());
+        }
         if action.is_free() {
             self.apply_free(player, action);
             // The turn goes on, unless the action left the actor stuck.
@@ -1073,65 +1439,111 @@ impl Game for WireCoop {
             return Ok(());
         }
         match action {
-            Action::Guess { target, slot, wire } => {
-                let actual = self.rows[target][slot].wire;
-                if actual == wire {
-                    self.cut_pair(player, target, slot, wire);
+            Action::Guess { target, own } => {
+                let named = self.wire_at(own);
+                let actual = self.wire_at(target);
+                if actual == named {
+                    self.cut(target);
+                    self.cut(own);
                     self.log.push(Event::Guess {
                         actor: player,
                         target,
-                        slot,
-                        wire: Some(wire),
+                        own,
+                        wire: Some(named),
                         hit: true,
+                        no_token: false,
                     });
                 } else {
                     self.log.push(Event::Guess {
                         actor: player,
                         target,
-                        slot,
-                        wire: self.toggles.public_claims.then_some(wire),
+                        own,
+                        wire: self.toggles.public_claims.then_some(named),
                         hit: false,
+                        no_token: self.token_blocked(target),
                     });
-                    self.miss(target, slot, actual);
+                    self.miss(target, actual);
                 }
             }
             Action::DoubleGuess {
                 card,
                 target,
-                slot,
-                wire,
+                own,
                 other,
             } => {
                 self.uses_left[card] -= 1;
-                let actual = self.rows[target][slot].wire;
-                if actual == wire || actual == other {
-                    self.cut_pair(player, target, slot, actual);
+                let (named, named_other) = (self.wire_at(own), self.wire_at(other));
+                let actual = self.wire_at(target);
+                if actual == named || actual == named_other {
+                    self.cut(target);
+                    self.cut(if actual == named { own } else { other });
                     self.log.push(Event::DoubleGuess {
                         actor: player,
                         target,
-                        slot,
-                        wires: Some([wire, other]),
+                        own: [own, other],
+                        wires: Some([named, named_other]),
                         hit: true,
                         cut: Some(actual),
+                        no_token: false,
                     });
                 } else {
                     self.log.push(Event::DoubleGuess {
                         actor: player,
                         target,
-                        slot,
-                        wires: self.toggles.public_claims.then_some([wire, other]),
+                        own: [own, other],
+                        wires: self.toggles.public_claims.then_some([named, named_other]),
                         hit: false,
                         cut: None,
+                        no_token: self.token_blocked(target),
                     });
-                    self.miss(target, slot, actual);
+                    self.miss(target, actual);
+                }
+            }
+            Action::DoubleDetector { a, b, own } => {
+                self.helper_used[player] = true;
+                let named = self.wire_at(own);
+                let cut = [a, b]
+                    .into_iter()
+                    .filter(|&r| self.wire_at(r) == named)
+                    .min_by_key(|r| r.slot);
+                match cut {
+                    Some(hit) => {
+                        self.cut(hit);
+                        self.cut(own);
+                        self.log.push(Event::DoubleDetector {
+                            actor: player,
+                            a,
+                            b,
+                            own,
+                            wire: Some(named),
+                            hit: true,
+                            cut: Some(hit),
+                            no_token: false,
+                        });
+                    }
+                    None => {
+                        self.log.push(Event::DoubleDetector {
+                            actor: player,
+                            a,
+                            b,
+                            own,
+                            wire: self.toggles.public_claims.then_some(named),
+                            hit: false,
+                            cut: None,
+                            no_token: self.token_blocked(a),
+                        });
+                        self.miss(a, self.wire_at(a));
+                    }
                 }
             }
             Action::SoloCut { wire } => {
                 let mut count = 0;
-                for s in self.rows[player].iter_mut() {
-                    if s.wire == wire && s.state != SlotState::Cut {
-                        s.state = SlotState::Cut;
-                        count += 1;
+                for stand in self.stands_of(player) {
+                    for s in self.stands[stand].iter_mut() {
+                        if s.wire == wire && s.state != SlotState::Cut {
+                            s.state = SlotState::Cut;
+                            count += 1;
+                        }
                     }
                 }
                 self.log.push(Event::SoloCut {
@@ -1140,11 +1552,10 @@ impl Game for WireCoop {
                     count,
                 });
             }
-            _ => unreachable!("free actions are handled above"),
+            _ => unreachable!("free actions and marks are handled above"),
         }
         self.turn += 1;
-        let n = self.rows.len();
-        self.settle_active((player + 1) % n);
+        self.settle_active((player + 1) % self.players);
         if self.outcome.is_none()
             && self
                 .rules
@@ -1159,18 +1570,18 @@ impl Game for WireCoop {
     }
 
     fn view(&self, player: PlayerId) -> View {
-        let rows = self
-            .rows
+        let stands = self
+            .stands
             .iter()
             .enumerate()
-            .map(|(p, row)| {
+            .map(|(st, row)| {
                 row.iter()
                     .enumerate()
                     .map(|(i, s)| SlotView {
                         state: s.state,
-                        wire: (p == player
+                        wire: (self.owners[st] == player
                             || s.state != SlotState::Hidden
-                            || self.peeked(player, p, i))
+                            || self.peeked(player, SlotRef { stand: st, slot: i }))
                         .then_some(s.wire),
                     })
                     .collect()
@@ -1186,51 +1597,60 @@ impl Game for WireCoop {
             rules: self.rules.clone(),
             equipment: Arc::clone(&self.equipment),
             uses_left: self.uses_left.clone(),
+            helpers: Arc::clone(&self.helpers),
+            helper_of: self.helper_of.clone(),
+            helper_used: self.helper_used.clone(),
+            players: self.players,
+            owners: self.owners.clone(),
             announced: self.announced.clone(),
+            tokens_left: self.tokens_left.clone(),
+            marking: self.marking,
+            start: self.start,
             active: self.outcome.is_none().then_some(self.active),
             turn: self.turn,
             outcome: self.outcome,
-            rows,
+            stands,
             log: self.log.clone(),
         }
     }
 
     fn scores(&self) -> Vec<i32> {
         let score = i32::from(self.outcome == Some(Outcome::Won));
-        vec![score; self.rows.len()]
+        vec![score; self.players]
     }
 
     fn determinize(view: &View, rng: &mut Rng) -> Self {
         let knowledge = Knowledge::new(view);
         let fill = knowledge.sample_or_best_effort(rng);
-        let mut next = fill.into_iter();
         let mut peeks = Vec::new();
-        let mut rows: Vec<Vec<Slot>> = Vec::new();
-        for (p, row) in view.rows.iter().enumerate() {
+        let mut stands: Vec<Vec<Slot>> = Vec::new();
+        for (st, row) in view.stands.iter().enumerate() {
             let mut out = Vec::new();
             for (i, s) in row.iter().enumerate() {
-                let wire = match s.wire {
-                    Some(w) => {
-                        // A face-down wire of another seat that is known: a peek.
-                        if p != view.player && s.state == SlotState::Hidden {
+                let at = SlotRef { stand: st, slot: i };
+                let wire = match knowledge.slot(st, i) {
+                    SlotKnowledge::Known(w) => {
+                        // A face-down wire of another seat that the view
+                        // shows: a peek.
+                        if s.wire.is_some()
+                            && view.owners[st] != view.player
+                            && s.state == SlotState::Hidden
+                        {
                             peeks.push(Peek {
                                 viewer: view.player,
-                                target: SlotRef { player: p, slot: i },
+                                target: at,
                             });
                         }
                         w
                     }
-                    None => {
-                        debug_assert_ne!(p, view.player);
-                        next.next().expect("one fill per face-down wire")
-                    }
+                    SlotKnowledge::Unknown(v) => fill[v],
                 };
                 out.push(Slot {
                     wire,
                     state: s.state,
                 });
             }
-            rows.push(out);
+            stands.push(out);
         }
         WireCoop {
             mission: view.mission.clone(),
@@ -1240,9 +1660,17 @@ impl Game for WireCoop {
             rules: view.rules.clone(),
             equipment: Arc::clone(&view.equipment),
             uses_left: view.uses_left.clone(),
+            helpers: Arc::clone(&view.helpers),
+            helper_of: view.helper_of.clone(),
+            helper_used: view.helper_used.clone(),
+            players: view.players,
+            owners: view.owners.clone(),
             announced: view.announced.clone(),
             peeks,
-            rows,
+            stands,
+            tokens_left: view.tokens_left.clone(),
+            marking: view.marking,
+            start: view.start,
             failures: view.failures,
             active: view.active.unwrap_or(view.player),
             turn: view.turn,

@@ -173,10 +173,29 @@ export interface SeatRange {
   max: number;
 }
 
+/** The two sides of a mission card: Polish plain text, blocks separated by an empty line. */
+export interface MissionCard {
+  front: string;
+  back: string;
+}
+
 export interface MissionInfo {
   id: string;
+  /** Position in the mission list (1..n, unique). */
+  number: number;
+  /** Polish title. */
+  title: string;
+  card: MissionCard;
+  /** English data description (for tools; the UI shows `card`). */
   description: string;
   players: SeatRange;
+}
+
+export interface HelperInfo {
+  id: string;
+  name: string;
+  description: string;
+  effect: { type: string };
 }
 
 export interface EquipmentInfo {
@@ -194,6 +213,7 @@ export interface GameInfo {
     sides?: string[];
     default_mission?: string;
     missions?: MissionInfo[];
+    helpers?: HelperInfo[];
     equipment?: EquipmentInfo[];
   };
 }
@@ -239,8 +259,9 @@ export interface WireSlot {
   wire: WireKey | null;
 }
 
+/** A place on the stands: `{stand: 1, slot: 3}`. */
 export interface Spot {
-  seat: number;
+  stand: number;
   slot: number;
 }
 
@@ -249,32 +270,49 @@ export type WireCause = 'failure_limit' | 'hazard' | 'turn_limit' | 'stalemate';
 export type WireOutcome = { result: 'won' } | { result: 'lost'; cause: WireCause };
 
 export type WireLogEvent = { n: number } & (
-  | { type: 'guess'; actor: number; target: number; slot: number; wire: WireKey | null; hit: boolean }
+  | { type: 'mark'; actor: number; own: Spot; wire: WireKey }
+  | { type: 'guess'; actor: number; target: Spot; own: Spot; wire: WireKey | null; hit: boolean; no_token: boolean }
   | { type: 'solo_cut'; actor: number; wire: WireKey; count: number }
   | {
       type: 'double_guess';
       actor: number;
-      target: number;
-      slot: number;
+      target: Spot;
+      own: [Spot, Spot];
       wires: [WireKey, WireKey] | null;
       hit: boolean;
       cut: WireKey | null;
+      no_token: boolean;
     }
-  | { type: 'announce'; actor: number; slot: number; wire: WireKey }
   | {
-      type: 'parity';
+      type: 'double_detector';
       actor: number;
-      equipment: string;
-      target: number;
-      slot: number;
-      modulus: number;
-      residue: number | null;
+      a: Spot;
+      b: Spot;
+      own: Spot;
+      wire: WireKey | null;
+      hit: boolean;
+      cut: Spot | null;
+      no_token: boolean;
     }
+  | { type: 'announce'; actor: number; own: Spot; wire: WireKey }
+  | { type: 'parity'; actor: number; equipment: string; target: Spot; modulus: number; residue: number | null }
   | { type: 'compare'; actor: number; equipment: string; a: Spot; b: Spot; or_equal: boolean; holds: boolean }
-  | { type: 'peek'; actor: number; equipment: string; target: number; slot: number }
+  | { type: 'peek'; actor: number; equipment: string; target: Spot }
   | { type: 'swap'; actor: number; equipment: string; a: Spot; b: Spot }
   | { type: 'absorb'; equipment: string }
 );
+
+/** A helper card held by one seat. */
+export interface WireHelper {
+  seat: number;
+  id: string;
+  name: string;
+  description: string;
+  effect: { type: string };
+  uses: number;
+  uses_left: number;
+  used: boolean;
+}
 
 export interface WireView {
   player: number;
@@ -290,25 +328,39 @@ export interface WireView {
     sequence: WireKey[][];
     turn_limit: number | null;
     communication: boolean;
+    setup_marks: boolean;
+    helpers: boolean;
   };
   wires: WireDef[];
   equipment: WireEquipment[];
+  /** One helper card per seat (empty when the mission has no helpers). */
+  helpers: WireHelper[];
   announced: boolean[];
-  rows: WireSlot[][];
+  /** True while the setup marks go on (`active` is the seat to mark). */
+  marking: boolean;
+  /** Per seat: has made its setup mark. */
+  marked: boolean[];
+  /** Info tokens left in the pool per numbered wire key. */
+  tokens_left: Record<WireKey, number>;
+  /** The seat that holds each stand. */
+  owners: number[];
+  stands: WireSlot[][];
   log: WireLogEvent[];
   log_len: number;
 }
 
 /** A legal move of the receiving seat (flat objects, see docs/protocol.md). */
 export type WireMove =
-  | { kind: 'guess'; target: number; slot: number; wire: WireKey }
+  | { kind: 'mark'; own: Spot }
+  | { kind: 'guess'; target: Spot; own: Spot }
   | { kind: 'solo_cut'; wire: WireKey }
-  | { kind: 'double_guess'; equipment: string; target: number; slot: number; wire: WireKey; other: WireKey }
-  | { kind: 'announce'; slot: number }
-  | { kind: 'reveal_parity'; equipment: string; target: number; slot: number }
+  | { kind: 'double_guess'; equipment: string; target: Spot; own: Spot; other: Spot }
+  | { kind: 'double_detector'; a: Spot; b: Spot; own: Spot }
+  | { kind: 'announce'; own: Spot }
+  | { kind: 'reveal_parity'; equipment: string; target: Spot }
   | { kind: 'compare'; equipment: string; a: Spot; b: Spot }
   | { kind: 'swap_wires'; equipment: string; a: Spot; b: Spot }
-  | { kind: 'peek'; equipment: string; target: number; slot: number };
+  | { kind: 'peek'; equipment: string; target: Spot };
 
 export interface WireStateMsg {
   type: 'state';

@@ -34,10 +34,17 @@ Lists the games a room can be created for, with their display names (Polish, for
       "options": {
         "default_mission": "example-basic",
         "missions": [
-          {"id": "example-basic", "description": "Example mission written for tests and docs: numbered wires only.",
+          {"id": "example-basic", "number": 1, "title": "Pierwsze cięcie",
+           "card": {"front": "...", "back": "..."},
+           "description": "Example mission written for tests and docs: numbered wires only.",
            "players": {"min": 2, "max": 5}},
-          {"id": "example-hazard", "description": "Example mission: two hazard wires hide in the rows; revealing one loses at once.",
+          {"id": "example-hazard", "number": 4, "title": "Pole minowe",
+           "card": {"front": "...", "back": "..."},
+           "description": "Example mission: two hazard wires hide in the stands; revealing one loses at once.",
            "players": {"min": 3, "max": 5}}
+        ],
+        "helpers": [
+          {"id": "helper-sapper", "name": "...", "description": "...", "effect": {"type": "double_detector"}}
         ],
         "equipment": [
           {"id": "example-spyglass", "description": "Example card: the active player secretly looks at one face-down wire of another player.",
@@ -51,7 +58,7 @@ Lists the games a room can be created for, with their display names (Polish, for
 }
 ```
 
-(The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated.
+(The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated. A mission's `title` and `card` (`front` and `back`, the mission card) and a helper's `name` and `description` are Polish user-facing texts.
 
 ### `POST /api/rooms`
 
@@ -72,7 +79,7 @@ Creates a room in the lobby.
 | `seats` | required | Number of seats: 3-7 for `civ-draft`; the `players` range of the mission for `wire-coop`. |
 | `bots` | `[]` | Seat indices played by bots (the heuristic bot for `civ-draft`, the deduction bot for `wire-coop`). At least one seat must stay human. |
 | `sides` | `"random"` | `civ-draft` only: wonder board sides `"A"`, `"B"` or `"random"` (per seat). Refused for other games. |
-| `config` | none | `wire-coop` only (refused for `civ-draft`): `mission` (a mission id from `GET /api/games`, default `default_mission`), `equipment` (card ids, each at most once, default none) and `seed` (an unsigned integer that fixes the deal, default random). The seed is never sent to clients. Whoever knows it can work out every row, so use it for tests and puzzles only. |
+| `config` | none | `wire-coop` only (refused for `civ-draft`): `mission` (a mission id from `GET /api/games`, default `default_mission`), `equipment` (card ids, each at most once, default none) and `seed` (an unsigned integer that fixes the deal, default random). The seed is never sent to clients. Whoever knows it can work out every stand, so use it for tests and puzzles only. |
 
 Unknown fields are rejected, also inside `config`. The response is `201` with the [room info](#room-info). Errors: `400` (`bad_request`: unknown game, mission or card, seats out of range, bad bots, settings of another game), `503` (`too_many_rooms`).
 
@@ -244,6 +251,85 @@ Each legal move is a flat object with a `kind` and a `card` id, plus `coins`: th
 
 The server lists only the cheapest payment combinations: no listed option pays at least as much to both neighbours as another one. Each option is one move, so a card with two ways to trade appears twice.
 
+#### Examples
+
+**The setup marks.** The first `state` of a game with `setup_marks` (3 players, seat 0 receiving; the stands are shortened). The captain marks first (`active` 0, `marked` all `false`); `legal` holds one `mark` per own face-down numbered wire whose value still has a token. Special wires (hazard, neutral) are never offered.
+
+```json
+{
+  "type": "state", "step": 0,
+  "view": {
+    "player": 0, "mission": "example-basic", "turn": 0, "active": 0, "outcome": null,
+    "failures": 0, "failure_limit": 3,
+    "marking": true, "marked": [false, false, false],
+    "tokens_left": {"number:1": 2, "number:2": 2, "number:3": 2},
+    "owners": [0, 1, 2, 0],
+    "stands": [
+      [{"state": "hidden", "wire": "number:2"}, {"state": "hidden", "wire": "number:7"}],
+      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}],
+      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}],
+      [{"state": "hidden", "wire": "number:3"}, {"state": "hidden", "wire": "number:9"}]
+    ],
+    "log": [], "log_len": 0
+  },
+  "legal": [
+    {"kind": "mark", "own": {"stand": 0, "slot": 0}},
+    {"kind": "mark", "own": {"stand": 0, "slot": 1}},
+    {"kind": "mark", "own": {"stand": 3, "slot": 0}},
+    {"kind": "mark", "own": {"stand": 3, "slot": 1}}
+  ],
+  "waiting": [0],
+  "chosen": null
+}
+```
+
+The seat sends its choice and the next seat gets the turn to mark. Every seat then receives a `state` where `view.marking` and the pool changed and the `log` has a `mark` event (`wire` is the public value, `own` the place):
+
+```json
+{"type": "act", "move": {"kind": "mark", "own": {"stand": 0, "slot": 1}}}
+```
+
+```json
+{"n": 0, "type": "mark", "actor": 0, "own": {"stand": 0, "slot": 1}, "wire": "number:7"}
+```
+
+Marking a value whose pool is empty (two tokens already placed) is `illegal_move`, and so is a `mark` from a seat that is not the active one (`not_your_turn`). When the last seat has marked, `marking` becomes `false` and `active` is the first seat of the game.
+
+**A guess with an own wire.** A `guess` names the actor's own wire, never a bare value. Legal moves with two stands on the table of seat 0 (each pointed-at wire is combined with each own uncut wire):
+
+```json
+{"kind": "guess", "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 1}}
+```
+
+A hit cuts exactly those two wires, a miss advances the failure counter (log events, `wire` is the type of the named own wire):
+
+```json
+{"n": 9, "type": "guess", "actor": 0, "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 1}, "wire": "number:7", "hit": true, "no_token": false}
+{"n": 10, "type": "guess", "actor": 1, "target": {"stand": 3, "slot": 2}, "own": {"stand": 1, "slot": 0}, "wire": "number:4", "hit": false, "no_token": false}
+```
+
+**Twin guess (equipment).** Two own wires of different types; on a hit the own wire whose type matched is cut:
+
+```json
+{"kind": "double_guess", "equipment": "example-twin-guess", "target": {"stand": 2, "slot": 0}, "own": {"stand": 0, "slot": 1}, "other": {"stand": 3, "slot": 0}}
+{"n": 11, "type": "double_guess", "actor": 0, "target": {"stand": 2, "slot": 0}, "own": [{"stand": 0, "slot": 1}, {"stand": 3, "slot": 0}], "wires": ["number:7", "number:3"], "hit": true, "cut": "number:3", "no_token": false}
+```
+
+**Helper: double detector.** Two different uncut wires on one stand of another seat plus one own wire. Hit: the target wire that has the value is cut (the lower slot if both match) together with the own wire. Miss: a failed guess at `a`.
+
+```json
+{"kind": "double_detector", "a": {"stand": 1, "slot": 0}, "b": {"stand": 1, "slot": 1}, "own": {"stand": 0, "slot": 1}}
+{"n": 12, "type": "double_detector", "actor": 0, "a": {"stand": 1, "slot": 0}, "b": {"stand": 1, "slot": 1}, "own": {"stand": 0, "slot": 1}, "wire": "number:7", "hit": true, "cut": {"stand": 1, "slot": 1}, "no_token": false}
+```
+
+After it, the seat's entry in `view.helpers` shows `"uses_left": 0, "used": true`, and `double_detector` is no longer in its `legal` list.
+
+**Failed guess when the pool is empty.** `no_token` is `true`: the pointed-at wire stays `hidden` and everybody knows its value has no token left (`tokens_left` of its value is `0`).
+
+```json
+{"n": 13, "type": "guess", "actor": 2, "target": {"stand": 0, "slot": 3}, "own": {"stand": 2, "slot": 0}, "wire": "number:7", "hit": false, "no_token": true}
+```
+
 #### `game_over`
 
 ```json
@@ -260,17 +346,22 @@ The server lists only the cheapest payment combinations: no listed option pays a
 
 ### `wire-coop`
 
-Polish UI name: **Kable**. A cooperative deduction game for 2-5 players (the mission sets the range). Everybody holds a row of face-down wires sorted by their sort position, so a wire's place in the row says something about its value. On a turn the active seat takes any number of **free actions** (use equipment, announce a wire) and then one **main action** that ends the turn:
+Polish UI name: **Kable**. A cooperative deduction game for 2-5 players (the mission sets the range). The wires sit on **stands**: face-down rows sorted by sort position, so a wire's place in its stand says something about its value. There are always four stands (five with five players), dealt round the table from the captain (seat 0): with 4 players each seat holds one, with 3 players the captain holds stands 0 and 3, with 2 players seat 0 holds stands 0 and 2 and seat 1 stands 1 and 3. A seat may use any wire on any of its stands, but may never point at its own stands.
 
-- **guess**: point at an uncut wire of another seat and name a wire type you hold uncut. If the wire is that type, both wires are cut. If not, the shared failure counter advances and the pointed-at wire gets a public info token (unless the mission uses hidden tokens). Revealing a game-ending wire (hazard) loses at once,
-- **solo cut**: cut every remaining copy of a wire type that you hold all by yourself,
-- **double guess** (equipment): a guess that names two wire types.
+**Setup marks.** Before the first turn each seat in order, starting with the captain, marks one of its own numbered wires with a public info token (`mark` moves, `view.marking` is `true`). There are two tokens per value for the whole game (`view.tokens_left`): setup marks, tokens of failed guesses and announcements all draw from that pool. When the pool of a value is empty no token is placed (a failed guess leaves the wire face down, and the table learns it from `no_token` in the log). A mission may switch the marks off.
+
+On a turn the active seat takes any number of **free actions** (use equipment, announce a wire) and then one **main action** that ends the turn:
+
+- **guess**: point at an uncut wire on a stand of another seat and name one of **your own** uncut wires (stand and slot); its type is the guess. If the pointed-at wire has that type, exactly those two wires are cut. If not, the shared failure counter advances and the pointed-at wire gets a public info token (unless the mission uses hidden tokens or the pool of its value is empty). Revealing a game-ending wire (hazard) loses at once,
+- **solo cut**: cut every remaining copy of a wire type that you hold all by yourself (on all your stands),
+- **double guess** (equipment): a guess that names two own wires of different types; on a hit the own wire whose type matched is cut,
+- **double detector** (the seat's helper card, once per game): point at two uncut wires on one stand of another seat and name one own wire; a hit if either pointed-at wire has that type (that wire is cut, the lower slot if both match, and the own wire too). A miss counts as a failed guess at the first pointed-at wire.
 
 The team wins when every wire that must be cut is cut. It loses when the failure counter reaches the limit, a hazard wire is revealed, the mission's turn limit runs out, or nobody can act any more. All seats win or lose together.
 
-Turns are strictly sequential: only the active seat may `act`; everybody else gets `not_your_turn`. The first active seat is random. The server never sends another seat's face-down wire (see [What a seat may know](#what-a-seat-may-know)).
+Turns are strictly sequential: only the active seat may `act`; everybody else gets `not_your_turn`. The first active seat after the setup marks is random. The server never sends another seat's face-down wire (see [What a seat may know](#what-a-seat-may-know)).
 
-**Keys.** A wire type is named by its key: `number:5` for a numbered wire, `hazard:6.5` or `neutral:6.25` for a special wire (kind, colon, sort position). Equipment cards are named by their id. The table of wire types in play is in `view.wires`, sorted by sort position. **Rows are sorted the same way**, so slot `i` of a row is the `i`-th smallest wire of that seat (cut wires stay in place). A slot index is a position in the row at the time of the message: `swap_wires` sorts two rows again.
+**Keys and places.** A wire type is named by its key: `number:5` for a numbered wire, `hazard:6.5` or `neutral:6.25` for a special wire (kind, colon, sort position). Equipment cards are named by their id. The table of wire types in play is in `view.wires`, sorted by sort position. **Stands are sorted the same way**, so slot `i` of a stand is its `i`-th smallest wire (cut wires stay in place). A place is `{"stand": 1, "slot": 3}`, and `view.owners[stand]` is the seat that holds the stand. A slot index is a position at the time of the message: `swap_wires` sorts two stands again.
 
 **Bots.** Bot seats play the deduction bot. Each bot action (a free action or the main action) is sent on its own, after a pause of `BOT_DELAY_MS` (default 1200 ms), as a new `state` with new `log` entries, so a bot turn with free actions arrives as several states. While a bot is active, `waiting` holds its seat and nobody can act. Unclaimed human seats become bots at `start`.
 
@@ -291,7 +382,8 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
     "failure_limit": 3,
     "outcome": null,
     "toggles": {"solo_cut": true, "public_claims": true},
-    "rules": {"hidden_tokens": false, "sequence": [], "turn_limit": null, "communication": false},
+    "rules": {"hidden_tokens": false, "sequence": [], "turn_limit": null, "communication": false,
+              "setup_marks": true, "helpers": true},
     "wires": [
       {"key": "number:1", "kind": "number", "value": 1, "copies": 4, "nameable": true, "ends_game_on_cut": false}
     ],
@@ -299,15 +391,25 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
       {"id": "example-spyglass", "description": "Example card: the active player secretly looks at one face-down wire of another player.",
        "uses": 2, "uses_left": 1, "effect": {"type": "peek"}}
     ],
+    "helpers": [
+      {"seat": 0, "id": "helper-sapper", "name": "...", "description": "...", "effect": {"type": "double_detector"},
+       "uses": 1, "uses_left": 1, "used": false}
+    ],
     "announced": [false, false, false],
-    "rows": [
+    "marking": false,
+    "marked": [true, true, true],
+    "tokens_left": {"number:1": 2, "number:2": 1, "number:3": 0},
+    "owners": [0, 1, 2, 0],
+    "stands": [
       [{"state": "hidden", "wire": "number:2"}, {"state": "cut", "wire": "number:5"}, {"state": "marked", "wire": "number:9"}],
       [{"state": "hidden", "wire": null}, {"state": "marked", "wire": "number:6"}, {"state": "cut", "wire": "number:11"}],
-      [{"state": "hidden", "wire": "number:4"}, {"state": "hidden", "wire": null}, {"state": "cut", "wire": "number:8"}]
+      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}, {"state": "cut", "wire": "number:8"}],
+      [{"state": "hidden", "wire": "number:4"}]
     ],
     "log": [
-      {"n": 5, "type": "guess", "actor": 0, "target": 1, "slot": 1, "wire": "number:5", "hit": false},
-      {"n": 6, "type": "peek", "actor": 2, "equipment": "example-spyglass", "target": 0, "slot": 2}
+      {"n": 5, "type": "guess", "actor": 0, "target": {"stand": 1, "slot": 1}, "own": {"stand": 0, "slot": 0},
+       "wire": "number:5", "hit": false, "no_token": false},
+      {"n": 6, "type": "peek", "actor": 2, "equipment": "example-spyglass", "target": {"stand": 0, "slot": 2}}
     ],
     "log_len": 7
   },
@@ -317,14 +419,14 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
 }
 ```
 
-(Shortened: a real `wires`, `rows` and `legal` are complete. Here seat 1 is active, so the receiving seat 0 has no legal moves.) The envelope matches `civ-draft`: `step`, `view`, `legal`, `waiting`, `chosen`. When the receiving seat is the active one, `legal` lists its [moves](#moves-1):
+(Shortened: a real `wires`, `stands` and `legal` are complete. Here seat 1 is active, so the receiving seat 0 has no legal moves.) The envelope matches `civ-draft`: `step`, `view`, `legal`, `waiting`, `chosen`. When the receiving seat is the active one, `legal` lists its [moves](#moves-1):
 
 ```json
 "legal": [
-  {"kind": "guess", "target": 1, "slot": 0, "wire": "number:2"},
-  {"kind": "guess", "target": 1, "slot": 0, "wire": "number:9"},
+  {"kind": "guess", "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 0}},
+  {"kind": "guess", "target": {"stand": 1, "slot": 0}, "own": {"stand": 3, "slot": 0}},
   {"kind": "solo_cut", "wire": "number:2"},
-  {"kind": "peek", "equipment": "example-spyglass", "target": 1, "slot": 0}
+  {"kind": "peek", "equipment": "example-spyglass", "target": {"stand": 1, "slot": 0}}
 ]
 ```
 
@@ -346,38 +448,45 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
 | `failures`, `failure_limit` | The shared failure counter and the loss threshold. |
 | `outcome` | `null` while the game runs, then `{"result": "won"}` or `{"result": "lost", "cause": <cause>}` with cause `failure_limit`, `hazard`, `turn_limit` or `stalemate`. |
 | `toggles` | `solo_cut` (solo cuts allowed) and `public_claims` (the wire named in a wrong guess is public, so it appears in the log). |
-| `rules` | `hidden_tokens` (a wrong guess leaves no info token), `sequence` (ordered groups of wire keys: a type can only be named once every wire of the earlier groups is cut), `turn_limit` (main actions after which an unwon game is lost, or `null`), `communication` (every seat may announce one wire once). |
+| `rules` | `hidden_tokens` (a wrong guess leaves no info token), `sequence` (ordered groups of wire keys: a type can only be named once every wire of the earlier groups is cut), `turn_limit` (main actions after which an unwon game is lost, or `null`), `communication` (every seat may announce one wire once), `setup_marks` (every seat marks one own wire before the first turn) and `helpers` (every seat holds a helper card). |
 | `wires` | The wire types in play, sorted by sort position: `key`, `kind`, `value` (the number, or `null` for special wires), `copies` in play, `nameable` (can be named in a guess), `ends_game_on_cut` (a hazard). Public. |
 | `equipment` | The team's cards: `id`, `description`, `uses`, `uses_left` and the `effect` (`peek`, `reveal_parity` with `modulus`, `compare` with `or_equal`, `double_guess`, `absorb_failure`, `swap_wires`). |
+| `helpers` | One entry per seat, in seat order (empty when the mission has no helpers): `seat`, `id`, Polish `name` and `description`, `effect` (`{"type": "double_detector"}`), `uses` (always 1 for now), `uses_left` and `used` (`uses_left` is 0 once used). Public. |
 | `announced` | Per seat: has announced a wire already. |
-| `rows` | One row per seat, in seat order, each wire `{"state", "wire"}`; see below. |
+| `marking` | `true` while the setup marks go on: `active` is the seat to mark and its legal moves are `mark` moves (only for wires whose value still has a token in `tokens_left`). |
+| `marked` | Per seat: has made its setup mark already. All `false` at the start of the marking, all `true` once it is over (and when the mission has no setup marks, always `false`). One mark per seat, even for a seat with two stands. |
+| `tokens_left` | Info tokens left in the pool per numbered wire key (two per value at the start, for the whole game). A key with `0` takes no more tokens. |
+| `owners` | The seat that holds each stand. |
+| `stands` | One list per stand, in stand order, each wire `{"state", "wire"}`; see below. |
 | `log` | The newest public events, at most 40, oldest first; see below. |
 | `log_len` | Events in the whole log. Every entry has its position `n`, so a client can skip entries it already has. |
 
 #### What a seat may know
 
-Each wire in `rows` has a `state`:
+Each wire in `stands` has a `state`:
 
-- `hidden`: face down. `wire` is its key **only in the receiving seat's own row**, or for another seat's wire that the receiving seat has peeked at (the `peek` equipment). Otherwise `wire` is `null`.
-- `marked`: face down with a public info token (after a wrong guess, a `face_up_start` setup or an announcement). The wire is known to everybody, `wire` is its key.
+- `hidden`: face down. `wire` is its key **only on the receiving seat's own stands**, or for another seat's wire that the receiving seat has peeked at (the `peek` equipment). Otherwise `wire` is `null`.
+- `marked`: face down with a public info token (after a setup mark, a wrong guess, a `face_up_start` setup or an announcement). The wire is known to everybody, `wire` is its key.
 - `cut`: cut and revealed, `wire` is its key.
 
-Everything else is public: the failure counter, the equipment and its uses, whose turn it is, and the `log`. A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `rows`. At the end of the game nothing more is revealed.
+Everything else is public: the failure counter, the equipment and its uses, the helper cards and whether they are used, the token pool, whose turn it is, and the `log`. A guess shows which own wire the actor named (its place), so a failed guess with `public_claims` pins that wire's type for everybody. A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `stands`. At the end of the game nothing more is revealed.
 
 #### Log events
 
-Every entry has `n` (its position in the log) and `type`. Wires are keys, equipment is an id, `actor` and `target` are seats.
+Every entry has `n` (its position in the log) and `type`. Wires are keys, equipment is an id, `actor` is a seat, places are `{"stand", "slot"}`.
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `guess` | `actor`, `target`, `slot`, `wire`, `hit` | A guess. `wire` is the named type: always set on a hit, set on a miss only when `public_claims` is on, else `null`. |
+| `mark` | `actor`, `own`, `wire` | A setup mark: the own wire at `own` got a token showing `wire`. |
+| `guess` | `actor`, `target`, `own`, `wire`, `hit`, `no_token` | A guess at `target` naming the own wire `own`. `wire` is the named type: always set on a hit, set on a miss only when `public_claims` is on, else `null`. `no_token`: a miss that left the wire face down because the token pool of its value is empty. |
 | `solo_cut` | `actor`, `wire`, `count` | A solo cut of `count` wires. |
-| `double_guess` | `actor`, `target`, `slot`, `wires`, `hit`, `cut` | `wires`: the two named keys (on a hit, or when `public_claims` is on), else `null`. `cut`: the type that was cut on a hit. |
-| `announce` | `actor`, `slot`, `wire` | The actor revealed one of their own wires. |
-| `parity` | `actor`, `equipment`, `target`, `slot`, `modulus`, `residue` | `reveal_parity`: the number modulo `modulus` (`null` for a wire without a number). |
-| `compare` | `actor`, `equipment`, `a`, `b`, `or_equal`, `holds` | `compare`: does wire `a` sort below (or, with `or_equal`, equal to) wire `b`? `a` and `b` are `{"seat", "slot"}`. |
-| `peek` | `actor`, `equipment`, `target`, `slot` | A secret look. No value. |
-| `swap` | `actor`, `equipment`, `a`, `b` | `swap_wires`: two wires swapped blindly. Slots are as they were before the rows were sorted again. |
+| `double_guess` | `actor`, `target`, `own`, `wires`, `hit`, `cut`, `no_token` | `own`: the two named own wires. `wires`: the two named keys (on a hit, or when `public_claims` is on), else `null`. `cut`: the type that was cut on a hit (the own wire of that type is cut). |
+| `double_detector` | `actor`, `a`, `b`, `own`, `wire`, `hit`, `cut`, `no_token` | The helper ability. `wire`: the named type (always on a hit, on a miss only when `public_claims` is on). `cut`: the place of the target wire that was cut on a hit. A miss is counted at `a`. |
+| `announce` | `actor`, `own`, `wire` | The actor announced one of their own wires (it gets a token when the pool allows). |
+| `parity` | `actor`, `equipment`, `target`, `modulus`, `residue` | `reveal_parity`: the number modulo `modulus` (`null` for a wire without a number). |
+| `compare` | `actor`, `equipment`, `a`, `b`, `or_equal`, `holds` | `compare`: does wire `a` sort below (or, with `or_equal`, equal to) wire `b`? `a` and `b` are places. |
+| `peek` | `actor`, `equipment`, `target` | A secret look. No value. |
+| `swap` | `actor`, `equipment`, `a`, `b` | `swap_wires`: two wires swapped blindly. Slots are as they were before the stands were sorted again. |
 | `absorb` | `equipment` | `absorb_failure` cancelled a failure. |
 
 #### Moves
@@ -386,25 +495,31 @@ A move is a flat object with a `kind`. `legal` holds every move the seat may mak
 
 | `kind` | Fields | Type | Meaning |
 |---|---|---|---|
-| `guess` | `target`, `slot`, `wire` | main | Point at `slot` of seat `target` (another seat, an uncut wire) and name `wire`, a type you hold uncut and may name now. |
+| `mark` | `own` | setup | Put a public info token on your own face-down numbered wire at `own`, while `view.marking` is `true` (one per seat, in seat order, only for values whose pool is not empty). |
+| `guess` | `target`, `own` | main | Point at the uncut wire `target` on a stand of another seat and name your own uncut wire `own` (a type you may name now); a hit cuts exactly those two wires. |
 | `solo_cut` | `wire` | main | Cut all remaining copies of `wire`; you hold all of them. |
-| `double_guess` | `equipment`, `target`, `slot`, `wire`, `other` | main | Like `guess`, naming two different types you hold; a hit if the wire is either. |
-| `announce` | `slot` | free | Place a public info token on your own face-down wire (mission rule `communication`, once per game). |
-| `reveal_parity` | `equipment`, `target`, `slot` | free | Everybody learns the number modulo `modulus` of a face-down wire of another seat. |
-| `compare` | `equipment`, `a`, `b` | free | Everybody learns whether face-down wire `a` sorts below `b`. `a` and `b` are `{"seat", "slot"}`; at least one is another seat's. |
+| `double_guess` | `equipment`, `target`, `own`, `other` | main | Like `guess`, naming two own wires of different types; a hit if the wire has either type, and the own wire of that type is cut. |
+| `double_detector` | `a`, `b`, `own` | main | Helper, once per game: point at two different uncut wires `a` and `b` on one stand of another seat and name your own wire `own`. |
+| `announce` | `own` | free | Place a public info token on your own face-down wire (mission rule `communication`, once per game). |
+| `reveal_parity` | `equipment`, `target` | free | Everybody learns the number modulo `modulus` of a face-down wire of another seat. |
+| `compare` | `equipment`, `a`, `b` | free | Everybody learns whether face-down wire `a` sorts below `b`. `a` and `b` are places; at least one is on another seat's stand. |
 | `swap_wires` | `equipment`, `a`, `b` | free | Two face-down wires of two different seats swap places. |
-| `peek` | `equipment`, `target`, `slot` | free | You secretly see a face-down wire of another seat. |
+| `peek` | `equipment`, `target` | free | You secretly see a face-down wire of another seat. |
+
+All places (`target`, `own`, `a`, `b`, `other`) are `{"stand": 1, "slot": 3}`.
 
 `equipment` is a card id. A **free** action keeps the seat active (the next `state` has the same `active` and a higher `step`); a **main** action passes the turn to the next seat that can act.
 
 ```json
-{"type": "act", "move": {"kind": "peek", "equipment": "example-spyglass", "target": 1, "slot": 2}}
-{"type": "act", "move": {"kind": "guess", "target": 1, "slot": 2, "wire": "number:7"}}
+{"type": "act", "move": {"kind": "mark", "own": {"stand": 0, "slot": 1}}}
+{"type": "act", "move": {"kind": "peek", "equipment": "example-spyglass", "target": {"stand": 1, "slot": 2}}}
+{"type": "act", "move": {"kind": "guess", "target": {"stand": 1, "slot": 2}, "own": {"stand": 0, "slot": 3}}}
 {"type": "act", "move": {"kind": "solo_cut", "wire": "number:3"}}
-{"type": "act", "move": {"kind": "double_guess", "equipment": "example-twin-guess", "target": 2, "slot": 0, "wire": "number:3", "other": "number:5"}}
+{"type": "act", "move": {"kind": "double_guess", "equipment": "example-twin-guess", "target": {"stand": 2, "slot": 0}, "own": {"stand": 0, "slot": 1}, "other": {"stand": 0, "slot": 4}}}
+{"type": "act", "move": {"kind": "double_detector", "a": {"stand": 2, "slot": 0}, "b": {"stand": 2, "slot": 1}, "own": {"stand": 0, "slot": 1}}}
 ```
 
-Errors: `not_your_turn` when another seat is active (also while a bot is), `illegal_move` for a well-formed move the rules refuse (wrong target, wire not held, no uses left), `bad_request` for an unknown `kind`, wire key or equipment id.
+Errors: `not_your_turn` when another seat is active (also while a bot is), `illegal_move` for a well-formed move the rules refuse (a target on an own stand, a wire that is not yours, no uses left, a guess during the setup marks), `bad_request` for an unknown `kind`, wire key or equipment id.
 
 #### `game_over`
 

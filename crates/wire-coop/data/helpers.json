@@ -1,0 +1,34 @@
+{
+  "helpers": [
+    {
+      "id": "helper-sapper",
+      "name": "Saper Rezerwowy",
+      "description": "Raz w grze, zamiast zwykłego strzału, możesz użyć podwójnego wykrywacza: wskaż dwa zakryte kable z jednego stojaka innego gracza, a potem wskaż jeden ze swoich kabli i nazwij jego wartość. Jeśli któryś ze wskazanych kabli ma tę wartość, zostaje przecięty (gdy oba mają ją, ten bliższy początku stojaka), a razem z nim Twój kabel. Jeśli żaden nie pasuje, to zwykła pomyłka, liczona dla pierwszego wskazanego kabla: rośnie licznik błędów, a ten kabel dostaje żeton z prawdziwą wartością (o ile misja przewiduje żetony).",
+      "effect": {"type": "double_detector"}
+    },
+    {
+      "id": "helper-dispatcher",
+      "name": "Dyspozytor Nocnej Zmiany",
+      "description": "Raz w grze, zamiast zwykłego strzału, możesz użyć podwójnego wykrywacza: wskaż dwa zakryte kable z jednego stojaka innego gracza, a potem wskaż jeden ze swoich kabli i nazwij jego wartość. Jeśli któryś ze wskazanych kabli ma tę wartość, zostaje przecięty (gdy oba mają ją, ten bliższy początku stojaka), a razem z nim Twój kabel. Jeśli żaden nie pasuje, to zwykła pomyłka, liczona dla pierwszego wskazanego kabla: rośnie licznik błędów, a ten kabel dostaje żeton z prawdziwą wartością (o ile misja przewiduje żetony).",
+      "effect": {"type": "double_detector"}
+    },
+    {
+      "id": "helper-electrician",
+      "name": "Elektryk z Warsztatu",
+      "description": "Raz w grze, zamiast zwykłego strzału, możesz użyć podwójnego wykrywacza: wskaż dwa zakryte kable z jednego stojaka innego gracza, a potem wskaż jeden ze swoich kabli i nazwij jego wartość. Jeśli któryś ze wskazanych kabli ma tę wartość, zostaje przecięty (gdy oba mają ją, ten bliższy początku stojaka), a razem z nim Twój kabel. Jeśli żaden nie pasuje, to zwykła pomyłka, liczona dla pierwszego wskazanego kabla: rośnie licznik błędów, a ten kabel dostaje żeton z prawdziwą wartością (o ile misja przewiduje żetony).",
+      "effect": {"type": "double_detector"}
+    },
+    {
+      "id": "helper-inspector",
+      "name": "Inspektor Linii",
+      "description": "Raz w grze, zamiast zwykłego strzału, możesz użyć podwójnego wykrywacza: wskaż dwa zakryte kable z jednego stojaka innego gracza, a potem wskaż jeden ze swoich kabli i nazwij jego wartość. Jeśli któryś ze wskazanych kabli ma tę wartość, zostaje przecięty (gdy oba mają ją, ten bliższy początku stojaka), a razem z nim Twój kabel. Jeśli żaden nie pasuje, to zwykła pomyłka, liczona dla pierwszego wskazanego kabla: rośnie licznik błędów, a ten kabel dostaje żeton z prawdziwą wartością (o ile misja przewiduje żetony).",
+      "effect": {"type": "double_detector"}
+    },
+    {
+      "id": "helper-apprentice",
+      "name": "Uczeń Rozdzielni",
+      "description": "Raz w grze, zamiast zwykłego strzału, możesz użyć podwójnego wykrywacza: wskaż dwa zakryte kable z jednego stojaka innego gracza, a potem wskaż jeden ze swoich kabli i nazwij jego wartość. Jeśli któryś ze wskazanych kabli ma tę wartość, zostaje przecięty (gdy oba mają ją, ten bliższy początku stojaka), a razem z nim Twój kabel. Jeśli żaden nie pasuje, to zwykła pomyłka, liczona dla pierwszego wskazanego kabla: rośnie licznik błędów, a ten kabel dostaje żeton z prawdziwą wartością (o ile misja przewiduje żetony).",
+      "effect": {"type": "double_detector"}
+    }
+  ]
+}

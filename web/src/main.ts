@@ -461,7 +461,7 @@ function gameOf(r: RoomState): GameId {
 /** A new room with the settings of the one that just ended; the others get the new link from the lobby. */
 async function playAgain(r: RoomState, st: WireStateMsg): Promise<void> {
   const info = r.info;
-  const seats = info?.seats.length ?? st.view.rows.length;
+  const seats = info?.seats.length ?? st.view.announced.length;
   const botCount = Math.min(seats - 1, info ? info.seats.filter((_, i) => isBotSeat(info, i)).length : seats - 1);
   const config = info?.config ?? { mission: st.view.mission, equipment: st.view.equipment.map((e) => e.id) };
   const bots = Array.from({ length: botCount }, (_, i) => seats - botCount + i);
@@ -477,9 +477,11 @@ function wireTableCtx(r: RoomState, st: WireStateMsg): WireTableCtx {
   const wire = wireGame(app.games);
   return {
     state: st,
+    room: r.code,
     ui: r.ui,
     text: {
       me: st.view.player,
+      owners: st.view.owners,
       name: (seat) => seatName(r.info, seat),
       isBot: (seat) => isBotSeat(r.info, seat),
       equipment: st.view.equipment,
@@ -626,7 +628,7 @@ function wireSettings(info: RoomInfo): HTMLElement | null {
   });
   return h(
     'p.hint.room-settings',
-    `Misja: ${mission ? missionName(mission) : info.config.mission} · wyposażenie: ${cards.length ? cards.join(', ') : 'brak'}`,
+    `${mission ? missionName(mission) : `Misja: ${info.config.mission}`} · wyposażenie: ${cards.length ? cards.join(', ') : 'brak'}`,
   );
 }
 
