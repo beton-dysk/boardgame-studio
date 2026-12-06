@@ -1,19 +1,25 @@
-//! One room: seats, the authoritative game state and the bots.
+//! One room: seats, the authoritative game and the bots.
 //!
-//! The room never sends shared state that contains hidden information: every
-//! connected seat gets its own [`StateMsg`] built from the engine view of
-//! that seat only ([`Game::view`]).
+//! The room is game-agnostic: it owns the lobby, the seats and the
+//! connections, and drives a [`Match`] (see [`crate::games`]). It never sends
+//! shared state that contains hidden information: every connected seat gets
+//! the messages the match builds from the engine view of that seat only.
+//!
+//! Bots whose game answers at once (`civ-draft`) resolve inside the call that
+//! needs them. Other bots (`wire-coop`) move one action at a time from a
+//! background task after [`RoomEnv::bot_delay`], so humans can follow.
 
-use crate::protocol::{
-    CreateRoom, ErrorCode, LegalMove, Move, RoomInfo, RoomStatus, SeatInfo, SeatKind, ServerMsg,
-    Sides, StateMsg, RULESET_CIV_DRAFT,
-};
-use civ_draft::game::{MAX_PLAYERS, MIN_PLAYERS};
-use civ_draft::{Action, CivDraft, Config, HeuristicAgent};
-use engine::{Agent, Game, PlayerId};
+use crate::games::{CivMatch, GameConfig, Match, WireMatch};
+use crate::lock;
+use crate::protocol::{CreateRoom, ErrorCode, RoomInfo, RoomStatus, SeatInfo, SeatKind, ServerMsg};
+use civ_draft::CivDraft;
+use engine::PlayerId;
 use rand::Rng as _;
-use std::time::Instant;
+use serde_json::Value;
+use std::sync::{Mutex, Weak};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+use wire_coop::WireCoop;
 
 /// Longest accepted player name, in characters.
 pub const MAX_NAME_CHARS: usize = 24;
@@ -27,9 +33,13 @@ pub struct Conn {
 
 impl Conn {
     fn send(&self, msg: &ServerMsg) {
+        self.send_text(msg.to_json());
+    }
+
+    fn send_text(&self, text: String) {
         // A closed channel means the socket is going away; the session
         // cleans up the seat.
-        let _ = self.tx.send(msg.to_json());
+        let _ = self.tx.send(text);
     }
 }
 
@@ -62,41 +72,45 @@ impl RoomError {
     }
 }
 
+/// What a room needs from its surroundings.
+#[derive(Clone, Debug)]
+pub struct RoomEnv {
+    /// Pause before each bot move of games with step-by-step bots. Zero
+    /// plays every bot move at once.
+    pub bot_delay: Duration,
+    /// The room itself, for the bot task. Empty (`Weak::new()`) in tests that
+    /// run without a runtime: bots then also move at once.
+    pub me: Weak<Mutex<Room>>,
+}
+
+impl RoomEnv {
+    /// Bots move at once and no task is spawned.
+    pub fn immediate() -> Self {
+        RoomEnv {
+            bot_delay: Duration::ZERO,
+            me: Weak::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Room {
     pub code: String,
-    sides: Sides,
+    config: GameConfig,
     seats: Vec<Seat>,
     host: Option<PlayerId>,
     status: RoomStatus,
-    game: Option<CivDraft>,
-    /// Choices of the current step, by seat.
-    pending: Vec<Option<Action>>,
-    bots: Vec<Option<HeuristicAgent>>,
+    game: Option<Box<dyn Match>>,
     seed: u64,
-    step: u64,
     last_active: Instant,
+    env: RoomEnv,
+    /// A background task is playing the bot moves.
+    bot_task: bool,
 }
 
-/// Validates a create-room request.
-pub fn validate(req: &CreateRoom) -> Result<(), RoomError> {
-    let bad = |m: String| Err(RoomError::new(ErrorCode::BadRequest, m));
-    if req.ruleset != RULESET_CIV_DRAFT {
-        return bad(format!("unknown ruleset {:?}", req.ruleset));
-    }
-    if !(MIN_PLAYERS..=MAX_PLAYERS).contains(&req.seats) {
-        return bad(format!("seats must be {MIN_PLAYERS} to {MAX_PLAYERS}"));
-    }
-    let mut bots = req.bots.clone();
-    bots.sort_unstable();
-    bots.dedup();
-    if bots.len() != req.bots.len() || bots.iter().any(|&b| b >= req.seats) {
-        return bad("bots must be distinct seat indices".into());
-    }
-    if bots.len() == req.seats {
-        return bad("at least one seat must be human".into());
-    }
-    Ok(())
+/// Validates a create-room request and returns the game settings.
+pub fn validate(req: &CreateRoom) -> Result<GameConfig, RoomError> {
+    GameConfig::parse(req)
 }
 
 /// Random secret for a seat.
@@ -120,9 +134,29 @@ fn clean_name(name: Option<String>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Plays the bot moves of `room`, one per `delay`, until a human is up.
+async fn drive_bots(room: Weak<Mutex<Room>>, delay: Duration) {
+    loop {
+        tokio::time::sleep(delay).await;
+        let Some(room) = room.upgrade() else {
+            return;
+        };
+        let more = lock(&room).bot_tick();
+        if !more {
+            return;
+        }
+    }
+}
+
 impl Room {
-    /// New room in the lobby; `req` must be [`validate`]d.
-    pub fn new(code: String, req: &CreateRoom, seed: u64) -> Self {
+    /// New room in the lobby; `config` comes from the [`validate`]d `req`.
+    pub fn new(
+        code: String,
+        req: &CreateRoom,
+        config: GameConfig,
+        seed: u64,
+        env: RoomEnv,
+    ) -> Self {
         let seats = (0..req.seats)
             .map(|s| Seat {
                 kind: if req.bots.contains(&s) {
@@ -137,16 +171,15 @@ impl Room {
             .collect();
         Room {
             code,
-            sides: req.sides,
+            config,
             seats,
             host: None,
             status: RoomStatus::Lobby,
             game: None,
-            pending: vec![None; req.seats],
-            bots: Vec::new(),
             seed,
-            step: 0,
             last_active: Instant::now(),
+            env,
+            bot_task: false,
         }
     }
 
@@ -158,9 +191,16 @@ impl Room {
         self.status
     }
 
-    /// The authoritative game state (tests and tools).
+    /// The authoritative `civ-draft` state (tests and tools).
     pub fn game(&self) -> Option<&CivDraft> {
-        self.game.as_ref()
+        let m = self.game.as_ref()?.as_any().downcast_ref::<CivMatch>()?;
+        Some(m.game())
+    }
+
+    /// The authoritative `wire-coop` state (tests and tools).
+    pub fn wire_game(&self) -> Option<&WireCoop> {
+        let m = self.game.as_ref()?.as_any().downcast_ref::<WireMatch>()?;
+        Some(m.game())
     }
 
     fn touch(&mut self) {
@@ -170,8 +210,10 @@ impl Room {
     pub fn info(&self) -> RoomInfo {
         RoomInfo {
             room: self.code.clone(),
-            ruleset: RULESET_CIV_DRAFT.to_string(),
-            sides: self.sides,
+            game: self.config.id().to_string(),
+            ruleset: self.config.id().to_string(),
+            sides: self.config.sides(),
+            config: self.config.public_config(),
             status: self.status,
             host: self.host,
             seats: self
@@ -288,42 +330,34 @@ impl Room {
                 "only the host can start the game",
             ));
         }
-        let config = Config {
-            sides: self.sides.into(),
-        };
-        let game = CivDraft::new_game(&config, self.seats.len(), self.seed)
-            .map_err(|e| RoomError::new(ErrorCode::BadRequest, e.to_string()))?;
-        for s in &mut self.seats {
-            if s.kind == SeatKind::Human && s.token.is_none() {
+        let bots: Vec<bool> = self
+            .seats
+            .iter()
+            .map(|s| s.kind == SeatKind::Bot || s.token.is_none())
+            .collect();
+        let game = self.config.start(&bots, self.seed)?;
+        for (s, &bot) in self.seats.iter_mut().zip(&bots) {
+            if bot {
                 s.kind = SeatKind::Bot;
             }
         }
-        self.bots = self
-            .seats
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                (s.kind == SeatKind::Bot)
-                    .then(|| HeuristicAgent::new(self.seed.wrapping_add(1 + i as u64)))
-            })
-            .collect();
         self.game = Some(game);
         self.status = RoomStatus::Playing;
-        self.run_bots();
+        self.sync_status();
+        self.advance_bots();
         self.broadcast_room();
         self.broadcast_state();
         Ok(())
     }
 
-    /// Records the move of `seat` for the current step (it may be changed
-    /// until the step resolves), then resolves the step once every acting
-    /// seat has chosen.
-    pub fn act(&mut self, seat: PlayerId, conn_id: u64, mv: Move) -> Result<(), RoomError> {
+    /// Hands the move of `seat` to the game. What a move looks like depends
+    /// on the game (`docs/protocol.md`).
+    pub fn act(&mut self, seat: PlayerId, conn_id: u64, mv: Value) -> Result<(), RoomError> {
         self.check_conn(seat, conn_id)?;
         self.touch();
         let Some(game) = self
             .game
-            .as_ref()
+            .as_mut()
             .filter(|_| self.status == RoomStatus::Playing)
         else {
             return Err(RoomError::new(
@@ -337,88 +371,81 @@ impl Room {
                 "you do not act in this step",
             ));
         }
-        let action = Action::from(mv);
-        if !game.legal_actions(seat).contains(&action) {
-            return Err(RoomError::new(ErrorCode::IllegalMove, "illegal move"));
-        }
-        self.pending[seat] = Some(action);
-        self.run_bots();
+        game.act(seat, &mv)?;
+        self.sync_status();
+        self.advance_bots();
         self.broadcast_state();
         Ok(())
     }
 
-    /// Lets the bots choose and resolves every step in which all acting
-    /// seats have chosen.
-    fn run_bots(&mut self) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        loop {
-            let acting = game.to_act();
-            if acting.is_empty() {
-                self.status = RoomStatus::Over;
-                return;
-            }
-            for &p in &acting {
-                if self.pending[p].is_none() {
-                    if let Some(bot) = self.bots[p].as_mut() {
-                        let legal = game.legal_actions(p);
-                        self.pending[p] = Some(bot.choose(&game.view(p), &legal));
-                    }
-                }
-            }
-            if acting.iter().any(|&p| self.pending[p].is_none()) {
-                return;
-            }
-            let joint: Vec<(PlayerId, Action)> = acting
-                .iter()
-                .map(|&p| (p, self.pending[p].take().expect("chosen")))
-                .collect();
-            game.apply(&joint)
-                .expect("every pending action was checked as legal");
-            self.step += 1;
+    /// Marks the room over once the game has ended.
+    fn sync_status(&mut self) {
+        if self.status == RoomStatus::Playing
+            && self.game.as_ref().is_some_and(|g| g.to_act().is_empty())
+        {
+            self.status = RoomStatus::Over;
         }
     }
 
-    /// The state message for one seat, built from that seat's view only.
-    pub fn state_for(&self, seat: PlayerId) -> Option<StateMsg> {
-        let game = self.game.as_ref()?;
-        let acting = game.to_act();
-        Some(StateMsg {
-            step: self.step,
-            view: game.view(seat),
-            legal: game
-                .legal_actions(seat)
-                .into_iter()
-                .map(|a| LegalMove::new(game, seat, a))
-                .collect(),
-            waiting: acting
-                .into_iter()
-                .filter(|&p| self.pending[p].is_none())
-                .collect(),
-            chosen: self.pending[seat].map(Move::from),
-        })
+    fn bot_work(&self) -> bool {
+        self.status == RoomStatus::Playing && self.game.as_ref().is_some_and(|g| g.has_bot_work())
     }
 
-    fn game_over_msg(&self) -> Option<ServerMsg> {
-        let game = self.game.as_ref().filter(|g| g.is_over())?;
-        let scores = game.score_breakdown();
-        let best = scores.iter().map(|s| s.total).max().unwrap_or(0);
-        let winners = (0..scores.len())
-            .filter(|&p| scores[p].total == best)
-            .collect();
-        Some(ServerMsg::GameOver { scores, winners })
+    /// Gets pending bot moves done: by the background task after the bot
+    /// delay, or at once when there is no delay or no runtime.
+    fn advance_bots(&mut self) {
+        if !self.bot_work() || self.bot_task {
+            return;
+        }
+        if !self.env.bot_delay.is_zero() && self.env.me.strong_count() > 0 {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                self.bot_task = true;
+                runtime.spawn(drive_bots(self.env.me.clone(), self.env.bot_delay));
+                return;
+            }
+        }
+        while self.bot_work() {
+            self.game
+                .as_mut()
+                .expect("bot work needs a game")
+                .bot_move();
+        }
+        self.sync_status();
+    }
+
+    /// One step of the bot task: plays one bot move and tells everybody.
+    /// Returns whether more bot moves follow.
+    fn bot_tick(&mut self) -> bool {
+        if !self.bot_work() {
+            self.bot_task = false;
+            return false;
+        }
+        self.game
+            .as_mut()
+            .expect("bot work needs a game")
+            .bot_move();
+        self.sync_status();
+        self.broadcast_state();
+        let more = self.bot_work();
+        self.bot_task = more;
+        more
+    }
+
+    /// The messages for one seat (`state`, plus `game_over` at the end),
+    /// built from that seat's view only.
+    pub fn messages_for(&self, seat: PlayerId) -> Vec<Value> {
+        self.game
+            .as_ref()
+            .map(|g| g.messages(seat))
+            .unwrap_or_default()
     }
 
     fn send_state(&self, seat: PlayerId) {
         let Some(conn) = &self.seats[seat].conn else {
             return;
         };
-        if let Some(state) = self.state_for(seat) {
-            conn.send(&ServerMsg::State(state));
-        }
-        if let Some(over) = self.game_over_msg() {
-            conn.send(&over);
+        for msg in self.messages_for(seat) {
+            conn.send_text(msg.to_string());
         }
     }
 
@@ -441,17 +468,28 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Sides;
+    use serde_json::json;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-    fn room(seats: usize, bots: Vec<usize>) -> Room {
-        let req = CreateRoom {
-            ruleset: RULESET_CIV_DRAFT.into(),
+    fn request(game: &str, seats: usize, bots: Vec<usize>) -> CreateRoom {
+        CreateRoom {
+            game: Some(game.into()),
             seats,
             bots,
-            sides: Sides::Random,
-        };
-        validate(&req).unwrap();
-        Room::new("TEST1".into(), &req, 7)
+            ..CreateRoom::default()
+        }
+    }
+
+    fn room_of(req: CreateRoom) -> Room {
+        let config = validate(&req).unwrap();
+        Room::new("TEST1".into(), &req, config, 7, RoomEnv::immediate())
+    }
+
+    fn room(seats: usize, bots: Vec<usize>) -> Room {
+        let mut req = request("civ-draft", seats, bots);
+        req.sides = Some(Sides::Random);
+        room_of(req)
     }
 
     fn conn(id: u64) -> (Conn, UnboundedReceiver<String>) {
@@ -469,19 +507,52 @@ mod tests {
 
     #[test]
     fn create_requests_are_validated() {
-        let req = |seats, bots: Vec<usize>, ruleset: &str| CreateRoom {
-            ruleset: ruleset.into(),
-            seats,
-            bots,
-            sides: Sides::A,
+        let req = |game: &str, seats, bots: Vec<usize>| request(game, seats, bots);
+        assert!(validate(&req("civ-draft", 3, vec![1, 2])).is_ok());
+        assert!(validate(&req("civ-draft", 2, vec![])).is_err());
+        assert!(validate(&req("civ-draft", 8, vec![])).is_err());
+        assert!(validate(&req("civ-draft", 3, vec![0, 1, 2])).is_err());
+        assert!(validate(&req("civ-draft", 3, vec![1, 1])).is_err());
+        assert!(validate(&req("civ-draft", 3, vec![3])).is_err());
+        assert!(validate(&req("chess", 3, vec![])).is_err());
+        assert!(validate(&req("wire-coop", 2, vec![1])).is_ok());
+        assert!(validate(&req("wire-coop", 1, vec![])).is_err());
+        assert!(validate(&req("wire-coop", 6, vec![])).is_err());
+        // No game: civ-draft. The old `ruleset` field still works.
+        let mut old = request("civ-draft", 4, vec![]);
+        old.game = None;
+        assert!(validate(&old).is_ok());
+        old.ruleset = Some("wire-coop".into());
+        assert_eq!(validate(&old).unwrap().id(), "wire-coop");
+        old.game = Some("civ-draft".into());
+        assert!(validate(&old).is_err());
+        // Settings of the other game are refused.
+        let mut civ = request("civ-draft", 4, vec![]);
+        civ.config = Some(json!({"mission": "example-basic"}));
+        assert!(validate(&civ).is_err());
+        let mut wire = request("wire-coop", 3, vec![]);
+        wire.sides = Some(Sides::A);
+        assert!(validate(&wire).is_err());
+    }
+
+    #[test]
+    fn wire_coop_config_is_validated() {
+        let with = |config: serde_json::Value| {
+            let mut r = request("wire-coop", 3, vec![1]);
+            r.config = Some(config);
+            validate(&r)
         };
-        assert!(validate(&req(3, vec![1, 2], "civ-draft")).is_ok());
-        assert!(validate(&req(2, vec![], "civ-draft")).is_err());
-        assert!(validate(&req(8, vec![], "civ-draft")).is_err());
-        assert!(validate(&req(3, vec![0, 1, 2], "civ-draft")).is_err());
-        assert!(validate(&req(3, vec![1, 1], "civ-draft")).is_err());
-        assert!(validate(&req(3, vec![3], "civ-draft")).is_err());
-        assert!(validate(&req(3, vec![], "chess")).is_err());
+        assert!(with(json!({})).is_ok());
+        assert!(with(json!({"mission": "example-hazard", "seed": 5})).is_ok());
+        assert!(with(json!({"equipment": ["example-spyglass", "example-twin-guess"]})).is_ok());
+        assert!(with(json!({"mission": "nope"})).is_err());
+        assert!(with(json!({"equipment": ["nope"]})).is_err());
+        assert!(with(json!({"equipment": ["example-spyglass", "example-spyglass"]})).is_err());
+        assert!(with(json!({"colour": "red"})).is_err());
+        // The mission sets the seat range: example-hazard needs 3-5.
+        let mut two = request("wire-coop", 2, vec![]);
+        two.config = Some(json!({"mission": "example-hazard"}));
+        assert!(validate(&two).is_err());
     }
 
     #[test]
@@ -526,12 +597,12 @@ mod tests {
         let msgs = drain(&mut rx0b);
         assert!(msgs.iter().any(|m| m["type"] == "state"));
         // The replaced connection can no longer act.
-        let legal = r.state_for(0).unwrap().legal;
+        let legal = r.messages_for(0)[0]["legal"][0].clone();
         assert_eq!(
-            r.act(0, 1, legal[0].mv).unwrap_err().code,
+            r.act(0, 1, legal.clone()).unwrap_err().code,
             ErrorCode::Replaced
         );
-        r.act(0, 4, legal[0].mv).unwrap();
+        r.act(0, 4, legal).unwrap();
         // New humans cannot join a running game.
         let (c5, _rx5) = conn(5);
         assert_eq!(
@@ -548,10 +619,107 @@ mod tests {
         r.start(0, 1).unwrap();
         let info = r.info();
         assert!(info.seats[1..].iter().all(|s| s.kind == SeatKind::Bot));
-        let state = r.state_for(0).unwrap();
+        let state = &r.messages_for(0)[0];
         // Bots have already chosen: only the human is waited for.
-        assert_eq!(state.waiting, vec![0]);
-        let bogus = Move::Discard { card: 9999 };
+        assert_eq!(state["waiting"], json!([0]));
+        let bogus = json!({"kind": "discard", "card": 9999});
         assert_eq!(r.act(0, 1, bogus).unwrap_err().code, ErrorCode::IllegalMove);
+        let garbage = json!({"kind": "dance"});
+        assert_eq!(
+            r.act(0, 1, garbage).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+    }
+
+    /// Picks the first solo cut, else the first guess, of a wire-coop state.
+    fn pick(state: &serde_json::Value) -> serde_json::Value {
+        let legal = state["legal"].as_array().unwrap();
+        legal
+            .iter()
+            .find(|m| m["kind"] == "solo_cut")
+            .or_else(|| legal.iter().find(|m| m["kind"] == "guess"))
+            .expect("a main action is always legal")
+            .clone()
+    }
+
+    #[test]
+    fn wire_coop_room_plays_to_the_end_with_immediate_bots() {
+        let mut req = request("wire-coop", 4, vec![1, 2]);
+        req.config = Some(json!({"seed": 11}));
+        let mut r = room_of(req);
+        let (c0, mut rx0) = conn(1);
+        let (c3, _rx3) = conn(2);
+        r.join(None, None, c0).unwrap();
+        r.join(None, None, c3).unwrap();
+        // The seed is never published.
+        assert!(!r.info().config.unwrap().to_string().contains("seed"));
+        r.start(0, 1).unwrap();
+        assert_eq!(r.info().game, "wire-coop");
+        let mut moves = 0;
+        while r.status() == RoomStatus::Playing {
+            let state = r.messages_for(0).remove(0);
+            if state["waiting"] == json!([0]) {
+                r.act(0, 1, pick(&state)).unwrap();
+                moves += 1;
+            } else {
+                // Seat 3 is a second human: it plays the same way.
+                let state = r.messages_for(3).remove(0);
+                assert_eq!(state["waiting"], json!([3]));
+                r.act(3, 2, pick(&state)).unwrap();
+            }
+            assert!(moves < 500, "the game ends");
+        }
+        let over = drain(&mut rx0)
+            .into_iter()
+            .rfind(|m| m["type"] == "game_over")
+            .expect("game_over reached seat 0");
+        assert!(over["outcome"]["result"].is_string());
+        assert!(r.wire_game().unwrap().outcome.is_some());
+        // Acting after the end is refused.
+        let state = r.messages_for(0).remove(0);
+        assert!(state["legal"].as_array().unwrap().is_empty());
+        assert_eq!(
+            r.act(0, 1, json!({"kind": "solo_cut", "wire": "number:1"}))
+                .unwrap_err()
+                .code,
+            ErrorCode::NotRunning
+        );
+    }
+
+    #[test]
+    fn wire_coop_only_the_active_seat_acts_and_moves_are_checked() {
+        let mut req = request("wire-coop", 3, vec![]);
+        req.config = Some(json!({"seed": 3}));
+        let mut r = room_of(req);
+        let mut rxs = Vec::new();
+        for id in 1..=3 {
+            let (c, rx) = conn(id);
+            r.join(None, None, c).unwrap();
+            rxs.push(rx);
+        }
+        r.start(0, 1).unwrap();
+        let active = r.wire_game().unwrap().active;
+        let other = (active + 1) % 3;
+        let mv = pick(&r.messages_for(active).remove(0));
+        assert_eq!(
+            r.act(other, other as u64 + 1, mv.clone()).unwrap_err().code,
+            ErrorCode::NotYourTurn
+        );
+        // Unknown wire, an own wire as target, a wire the actor does not hold.
+        let target = json!({"kind": "guess", "target": other, "slot": 0});
+        let mut unknown = target.clone();
+        unknown["wire"] = json!("number:99");
+        assert_eq!(
+            r.act(active, active as u64 + 1, unknown).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        let mut own = json!({"kind": "guess", "target": active, "slot": 0});
+        own["wire"] = mv["wire"].clone();
+        assert_eq!(
+            r.act(active, active as u64 + 1, own).unwrap_err().code,
+            ErrorCode::IllegalMove
+        );
+        r.act(active, active as u64 + 1, mv).unwrap();
+        assert_ne!(r.wire_game().unwrap().active, active);
     }
 }
