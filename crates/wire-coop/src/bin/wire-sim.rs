@@ -4,37 +4,50 @@
 //! ```text
 //! cargo run --release -p wire-coop --bin wire-sim -- \
 //!     --mission example-basic --players 4 --games 10000 --seed 1 [--json]
+//! cargo run --release -p wire-coop --bin wire-sim -- --compare --csv out.csv
 //! ```
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use wire_coop::data::{MissionSet, Registry};
-use wire_coop::sim::{game_seed, run_game, summarize, AgentKind, GameRecord};
-use wire_coop::Config;
+use wire_coop::data::{EquipmentSet, MissionSet, Registry};
+use wire_coop::sim::{
+    compare_players, format_table, game_seed, run_game, summarize, to_csv, AgentKind, GameRecord,
+    Summary,
+};
+use wire_coop::{Config, Effect};
 
 const USAGE: &str = "\
 usage: wire-sim [options]
-  --mission <id>          mission to play (default example-basic)
-  --players <n>           number of seats (default 4)
-  --games <n>             games to play (default 1000)
+  --mission <id>          mission to play (default example-basic); with --compare, only this mission
+  --players <n>           number of seats (default 4); with --compare, only this count
+  --games <n>             games to play (default 1000; with --compare: per mission and player count)
   --seed <n>              base seed (default 1)
   --agent <deduction|random>  bot on every seat (default deduction)
+  --equipment <a,b>       equipment cards of the team, by id (see --list)
+  --compare               play every mission at every player count (2-5 within its range)
+                          and print a table
+  --csv <path>            also write the results as CSV (one row per mission and player count)
   --missions-file <path>  load missions from this file instead of the built-in ones
   --wires-file <path>     load the wire registry from this file instead of the built-in one
+  --equipment-file <path> load equipment cards from this file instead of the built-in ones
   --threads <n>           worker threads (default: all cores)
-  --list                  list the missions and exit
-  --json                  print the summary as JSON
+  --list                  list the missions and equipment and exit
+  --json                  print the summary as JSON (a list with --compare)
   -h, --help              show this help";
 
 struct Args {
-    mission: String,
-    players: usize,
+    mission: Option<String>,
+    players: Option<usize>,
     games: u64,
     seed: u64,
     agent: AgentKind,
+    equipment: Vec<String>,
+    compare: bool,
+    csv: Option<String>,
     missions_file: Option<String>,
     wires_file: Option<String>,
+    equipment_file: Option<String>,
     threads: Option<usize>,
     list: bool,
     json: bool,
@@ -42,13 +55,17 @@ struct Args {
 
 fn parse_args() -> Result<Option<Args>, String> {
     let mut args = Args {
-        mission: wire_coop::data::DEFAULT_MISSION.to_string(),
-        players: 4,
+        mission: None,
+        players: None,
         games: 1000,
         seed: 1,
         agent: AgentKind::Deduction,
+        equipment: Vec::new(),
+        compare: false,
+        csv: None,
         missions_file: None,
         wires_file: None,
+        equipment_file: None,
         threads: None,
         list: false,
         json: false,
@@ -61,13 +78,24 @@ fn parse_args() -> Result<Option<Args>, String> {
                 .map_err(|_| format!("{name}: `{v}` is not a number"))
         };
         match flag.as_str() {
-            "--mission" => args.mission = value("--mission")?,
-            "--players" => args.players = num("--players", value("--players")?)? as usize,
+            "--mission" => args.mission = Some(value("--mission")?),
+            "--players" => args.players = Some(num("--players", value("--players")?)? as usize),
             "--games" => args.games = num("--games", value("--games")?)?,
             "--seed" => args.seed = num("--seed", value("--seed")?)?,
             "--agent" => args.agent = value("--agent")?.parse()?,
+            "--equipment" => {
+                args.equipment = value("--equipment")?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
+            "--compare" => args.compare = true,
+            "--csv" => args.csv = Some(value("--csv")?),
             "--missions-file" => args.missions_file = Some(value("--missions-file")?),
             "--wires-file" => args.wires_file = Some(value("--wires-file")?),
+            "--equipment-file" => args.equipment_file = Some(value("--equipment-file")?),
             "--threads" => args.threads = Some(num("--threads", value("--threads")?)? as usize),
             "--list" => args.list = true,
             "--json" => args.json = true,
@@ -82,39 +110,26 @@ fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
-fn run(args: Args) -> Result<(), String> {
-    let registry = match &args.wires_file {
-        Some(path) => Registry::from_json(&read(path)?).map_err(|e| e.to_string())?,
-        None => Registry::builtin(),
-    };
-    let missions = match &args.missions_file {
-        Some(path) => MissionSet::from_json(&read(path)?).map_err(|e| e.to_string())?,
-        None => MissionSet::builtin(),
-    };
-    if args.list {
-        for m in &missions.missions {
-            println!(
-                "{}\tplayers {}-{}\t{}",
-                m.id,
-                m.players.min,
-                m.players.max,
-                m.description.as_deref().unwrap_or("")
-            );
-        }
-        return Ok(());
+fn effect_name(effect: &Effect) -> &'static str {
+    match effect {
+        Effect::RevealParity { .. } => "reveal_parity",
+        Effect::Compare { .. } => "compare",
+        Effect::DoubleGuess {} => "double_guess",
+        Effect::AbsorbFailure {} => "absorb_failure",
+        Effect::SwapWires {} => "swap_wires",
+        Effect::Peek {} => "peek",
     }
-    let mission = missions
-        .get(&args.mission)
-        .ok_or_else(|| format!("unknown mission `{}` (see --list)", args.mission))?
-        .clone();
-    let config = Config { registry, mission };
+}
 
-    let started = Instant::now();
-    let threads = args
-        .threads
-        .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
-        .unwrap_or(1)
-        .clamp(1, args.games.max(1) as usize);
+/// Plays `games` games on `threads` threads; the result does not depend on
+/// the thread count.
+fn play_batch(
+    config: &Config,
+    players: usize,
+    args: &Args,
+    threads: usize,
+) -> Result<Vec<GameRecord>, String> {
+    let threads = threads.clamp(1, args.games.max(1) as usize);
     let next = AtomicU64::new(0);
     let mut batches: Vec<Result<Vec<(u64, GameRecord)>, String>> = Vec::new();
     std::thread::scope(|scope| {
@@ -128,7 +143,7 @@ fn run(args: Args) -> Result<(), String> {
                             return Ok(done);
                         }
                         let seed = game_seed(args.seed, i);
-                        done.push((i, run_game(&config, args.players, seed, args.agent)?));
+                        done.push((i, run_game(config, players, seed, args.agent)?));
                     }
                 })
             })
@@ -142,16 +157,130 @@ fn run(args: Args) -> Result<(), String> {
         records.extend(batch?);
     }
     records.sort_by_key(|(i, _)| *i);
-    let records: Vec<GameRecord> = records.into_iter().map(|(_, r)| r).collect();
-    let summary = summarize(&args.mission, args.players, args.agent, args.seed, &records);
+    Ok(records.into_iter().map(|(_, r)| r).collect())
+}
 
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
-        );
+fn run(args: Args) -> Result<(), String> {
+    let registry = match &args.wires_file {
+        Some(path) => Registry::from_json(&read(path)?).map_err(|e| e.to_string())?,
+        None => Registry::builtin(),
+    };
+    let missions = match &args.missions_file {
+        Some(path) => MissionSet::from_json(&read(path)?).map_err(|e| e.to_string())?,
+        None => MissionSet::builtin(),
+    };
+    let cards = match &args.equipment_file {
+        Some(path) => EquipmentSet::from_json(&read(path)?).map_err(|e| e.to_string())?,
+        None => EquipmentSet::builtin(),
+    };
+    if args.list {
+        for m in &missions.missions {
+            println!(
+                "{}\tplayers {}-{}\t{}",
+                m.id,
+                m.players.min,
+                m.players.max,
+                m.description.as_deref().unwrap_or("")
+            );
+        }
+        println!("equipment:");
+        for c in &cards.equipment {
+            println!(
+                "{}\t{} x{}\t{}",
+                c.id,
+                effect_name(&c.effect),
+                c.uses,
+                c.description.as_deref().unwrap_or("")
+            );
+        }
         return Ok(());
     }
+    let equipment = cards.pick(&args.equipment).map_err(|e| e.to_string())?;
+    let threads = args
+        .threads
+        .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
+        .unwrap_or(1);
+    let started = Instant::now();
+
+    // One entry per (mission, players) to play.
+    let mut jobs: Vec<(Config, usize)> = Vec::new();
+    if args.compare {
+        for m in &missions.missions {
+            if args.mission.as_ref().is_some_and(|id| *id != m.id) {
+                continue;
+            }
+            for players in compare_players(m) {
+                if args.players.is_some_and(|p| p != players) {
+                    continue;
+                }
+                let config = Config {
+                    registry: registry.clone(),
+                    mission: m.clone(),
+                    equipment: equipment.clone(),
+                };
+                jobs.push((config, players));
+            }
+        }
+        if jobs.is_empty() {
+            return Err("no mission and player count to compare (see --list)".to_string());
+        }
+    } else {
+        let id = args
+            .mission
+            .as_deref()
+            .unwrap_or(wire_coop::data::DEFAULT_MISSION);
+        let mission = missions
+            .get(id)
+            .ok_or_else(|| format!("unknown mission `{id}` (see --list)"))?
+            .clone();
+        let config = Config {
+            registry,
+            mission,
+            equipment,
+        };
+        jobs.push((config, args.players.unwrap_or(4)));
+    }
+
+    let mut summaries: Vec<Summary> = Vec::new();
+    for (config, players) in &jobs {
+        let records = play_batch(config, *players, &args, threads)?;
+        summaries.push(
+            summarize(
+                &config.mission.id,
+                *players,
+                args.agent,
+                args.seed,
+                &records,
+            )
+            .with_config(config),
+        );
+    }
+
+    if let Some(path) = &args.csv {
+        std::fs::write(path, to_csv(&summaries)).map_err(|e| format!("{path}: {e}"))?;
+    }
+    if args.json {
+        let json = if args.compare {
+            serde_json::to_string_pretty(&summaries)
+        } else {
+            serde_json::to_string_pretty(&summaries[0])
+        };
+        println!("{}", json.map_err(|e| e.to_string())?);
+    } else if args.compare {
+        print!("{}", format_table(&summaries));
+    } else {
+        print_summary(&summaries[0]);
+    }
+    eprintln!(
+        "{} games in {:.2} s on {} thread(s)",
+        summaries.iter().map(|s| s.games).sum::<u64>(),
+        started.elapsed().as_secs_f64(),
+        threads
+    );
+    Ok(())
+}
+
+fn print_summary(summary: &Summary) {
     println!(
         "mission {}  players {}  agent {}  games {}  seed {}",
         summary.mission,
@@ -160,6 +289,9 @@ fn run(args: Args) -> Result<(), String> {
         summary.games,
         summary.seed
     );
+    if !summary.equipment.is_empty() {
+        println!("equipment     {}", summary.equipment.join(", "));
+    }
     println!(
         "win rate      {:.2}%  (95% CI {:.2}% - {:.2}%)  [{} wins]",
         100.0 * summary.win_rate,
@@ -182,13 +314,6 @@ fn run(args: Args) -> Result<(), String> {
             );
         }
     }
-    eprintln!(
-        "{} games in {:.2} s on {} thread(s)",
-        summary.games,
-        started.elapsed().as_secs_f64(),
-        threads
-    );
-    Ok(())
 }
 
 fn main() -> ExitCode {

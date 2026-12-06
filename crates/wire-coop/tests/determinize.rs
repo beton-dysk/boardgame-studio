@@ -59,6 +59,8 @@ fn claims_hold(g: &WireCoop) -> bool {
                 }
             }
             Event::SoloCut { actor, wire, count } => cut_before[actor][wire] += count,
+            // Equipment events are covered by `tests/equipment.rs`.
+            _ => {}
         }
     }
     true

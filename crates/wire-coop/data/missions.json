@@ -10,15 +10,13 @@
       "id": "example-hazard",
       "description": "Example mission: two hazard wires hide in the rows; revealing one loses at once.",
       "players": {"min": 3, "max": 5},
-      "wires": {"number": 4, "hazard:3.5": 1, "hazard:8.5": 1},
-      "rules": {"note": "free-form object reserved for later effects; the engine ignores it"}
+      "wires": {"number": 4, "hazard:3.5": 1, "hazard:8.5": 1}
     },
     {
       "id": "example-neutral",
       "description": "Example mission: two neutral wires have no number but must be cut too.",
       "players": {"min": 3, "max": 5},
-      "wires": {"number": 4, "neutral:6.25": 2},
-      "setup": {"note": "free-form object reserved for later setup effects; the engine ignores it"}
+      "wires": {"number": 4, "neutral:6.25": 2}
     },
     {
       "id": "example-short",
@@ -33,6 +31,29 @@
       "players": {"min": 3, "max": 5},
       "wires": {"number": 4},
       "toggles": {"solo_cut": false, "public_claims": false}
+    },
+    {
+      "id": "example-ordered",
+      "description": "Example mission: the numbers must be cut in three ordered groups, and one wire per player starts face up.",
+      "players": {"min": 2, "max": 5},
+      "wires": {"number": 4},
+      "setup": {"face_up_start": 1},
+      "rules": {"sequence": [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]}
+    },
+    {
+      "id": "example-blind-tokens",
+      "description": "Example mission: a wrong guess leaves no info token, one hazard hides in the rows, and every player may announce one wire.",
+      "players": {"min": 3, "max": 5},
+      "wires": {"number": 4, "hazard:6.5": 1},
+      "rules": {"hidden_tokens": true, "communication": true}
+    },
+    {
+      "id": "example-countdown",
+      "description": "Example mission: a short wire set that has to be cut within 24 actions.",
+      "players": {"min": 2, "max": 5},
+      "wires": {"number": 3},
+      "failure_limit": 5,
+      "rules": {"turn_limit": 24}
     }
   ]
 }
