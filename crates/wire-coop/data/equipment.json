@@ -2,25 +2,32 @@
   "equipment": [
     {
       "id": "example-parity-probe",
-      "description": "Example card: the table learns whether one face-down wire of another player is odd or even.",
+      "number": 1,
+      "description": "Example card: the table learns whether one face-down wire of another player is odd or even. Locked until two wires of value 1 are cut.",
       "uses": 2,
+      "unlock": {"cut": {"value": 1, "count": 2}},
       "effect": {"type": "reveal_parity", "modulus": 2}
     },
     {
       "id": "example-twin-guess",
-      "description": "Example card: one guess may name two of your own wires of different values; it hits if the wire has either value, and the own wire of that value is cut.",
+      "number": 2,
+      "description": "Example card: one guess may name two of your own wires of different values; it hits if the wire has either value, and the own wire of that value is cut. Locked until two wires of value 2 are cut.",
       "uses": 1,
+      "unlock": {"cut": {"value": 2, "count": 2}},
       "effect": {"type": "double_guess"}
     },
     {
       "id": "example-safety-fuse",
-      "description": "Example card: a wrong guess does not advance the failure counter (once per use).",
+      "number": 3,
+      "description": "Example card: a wrong guess does not advance the failure counter (once per use). Locked until two wires of value 3 are cut.",
       "uses": 1,
+      "unlock": {"cut": {"value": 3, "count": 2}},
       "effect": {"type": "absorb_failure"}
     },
     {
       "id": "example-spyglass",
-      "description": "Example card: the active player secretly looks at one face-down wire of another player.",
+      "number": 4,
+      "description": "Example card: the active player secretly looks at one face-down wire of another player. Usable from the start.",
       "uses": 2,
       "effect": {"type": "peek"}
     }

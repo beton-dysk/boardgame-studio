@@ -102,6 +102,19 @@
       "wires": {"number": 3},
       "failure_limit": 5,
       "rules": {"turn_limit": 24}
+    },
+    {
+      "id": "example-adjacent",
+      "number": 9,
+      "title": "Niepewne znaki",
+      "description": "Example mission for the mark_value rule: a setup mark may show the value of its wire or one below or above.",
+      "card": {
+        "front": "Gracze: 2–5.\nKable: wartości 1–12, po 4 sztuki (48 kabli).\nKable specjalne: brak.\nLimit błędów: tyle, ilu jest graczy.\nNowość: żeton położony na starcie może pokazywać wartość o 1 mniejszą lub o 1 większą niż kabel.",
+        "back": "CEL\nPrzeciąć wszystkie kable, zanim licznik błędów dojdzie do limitu. Wygrywacie albo przegrywacie razem.\n\nPRZYGOTOWANIE\nWeźcie 48 kabli: wartości od 1 do 12, po 4 kable każdej wartości. Rozdajcie je zakryte na cztery stojaki (przy 5 graczach na pięć), po kolei zaczynając od kapitana, czyli gracza nr 1. Przy 4 graczach każdy ma jeden stojak. Przy 3 graczach kapitan ma stojaki 1 i 4, pozostali po jednym. Przy 2 graczach kapitan ma stojaki 1 i 3, a drugi gracz stojaki 2 i 4. Każdy układa kable na swoim stojaku rosnąco i widzi tylko własne kable. Każdy dostaje jedną kartę pomocnika. Przed każdym kablem jest miejsce na żeton: żeton zostaje na swoim miejscu do końca gry, także po przecięciu kabla.\n\nŻETONY\nNa całą grę jest po 2 żetony na każdą wartość od 1 do 12. Żeton na kablu pokazuje wszystkim wartość, która jest na nim napisana. Żetony nie wracają do puli: żeton z przeciętego kabla zostaje na stole. Gdy żetonów jakiejś wartości zabraknie, nie można już położyć żetonu z tą wartością.\n\nZNAKOWANIE NA START\nZanim ruszy pierwsza tura, każdy gracz po kolei, zaczynając od kapitana, kładzie żeton na jednym swoim zakrytym kablu z numerem. To jeden żeton na gracza, także gdy ma dwa stojaki. W tej misji żeton może pokazywać wartość kabla albo wartość o 1 mniejszą lub o 1 większą, o ile taka wartość jest w grze i został jeszcze żeton z nią. Nikt poza Tobą nie wie, czy żeton mówi prawdę: wiadomo tylko, że kabel ma wartość żetonu albo sąsiednią. Ty widzisz żetony na własnych kablach tak samo jak inni.\n\nTURA\nW swojej turze wykonujesz jedną akcję.\n• Strzał. Wskaż zakryty kabel na cudzym stojaku (nigdy na własnym) i jeden swój nieprzecięty kabel. Wartość Twojego kabla to Twój strzał. Jeśli wskazany kabel ma tę wartość, oba kable zostają przecięte. Jeśli nie, to błąd: licznik błędów rośnie o 1, wartość Twojego kabla staje się jawna, a wskazany kabel dostaje żeton z prawdziwą wartością (o ile żeton tej wartości został w puli).\n• Cięcie solo. Jeśli masz wszystkie pozostałe nieprzecięte kable jakiejś wartości, tniesz je wszystkie naraz.\n• Podwójny wykrywacz (raz w grze, z karty pomocnika). Wskaż dwa zakryte kable na jednym cudzym stojaku i jeden swój kabel. Jeśli któryś ze wskazanych kabli ma wartość Twojego kabla, zostaje przecięty razem z Twoim (gdy pasują oba, ten bliższy początku stojaka). Jeśli żaden nie pasuje, to błąd liczony jak przy zwykłym strzale, dla pierwszego wskazanego kabla.\nGracz, który nie ma już czym strzelać, jest pomijany.\n\nKONIEC GRY\nWygrywacie, gdy wszystkie kable są przecięte. Przegrywacie, gdy liczba błędów zrówna się z liczbą graczy albo gdy nikt nie może wykonać akcji."
+      },
+      "players": {"min": 2, "max": 5},
+      "wires": {"number": 4},
+      "rules": {"mark_value": "adjacent"}
     }
   ]
 }

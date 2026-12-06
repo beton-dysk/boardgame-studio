@@ -14,6 +14,7 @@ fn built_in_missions_are_numbered_with_a_polish_title_and_card() {
         "example-silent",
         "example-blind-tokens",
         "example-countdown",
+        "example-adjacent",
     ];
     let set = MissionSet::builtin();
     assert_eq!(set.missions.len(), ids.len());

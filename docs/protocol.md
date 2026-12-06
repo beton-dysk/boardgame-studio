@@ -47,10 +47,13 @@ Lists the games a room can be created for, with their display names (Polish, for
           {"id": "helper-sapper", "name": "...", "description": "...", "effect": {"type": "double_detector"}}
         ],
         "equipment": [
-          {"id": "example-spyglass", "description": "Example card: the active player secretly looks at one face-down wire of another player.",
-           "uses": 2, "effect": {"type": "peek"}},
-          {"id": "example-parity-probe", "description": "Example card: the table learns whether one face-down wire of another player is odd or even.",
-           "uses": 2, "effect": {"type": "reveal_parity", "modulus": 2}}
+          {"id": "example-spyglass", "number": 4,
+           "description": "Example card: the active player secretly looks at one face-down wire of another player. Usable from the start.",
+           "uses": 2, "unlock": null, "effect": {"type": "peek"}},
+          {"id": "example-parity-probe", "number": 1,
+           "description": "Example card: the table learns whether one face-down wire of another player is odd or even. Locked until two wires of value 1 are cut.",
+           "uses": 2, "unlock": {"cut": {"value": 1, "count": 2}},
+           "effect": {"type": "reveal_parity", "modulus": 2}}
         ]
       }
     }
@@ -58,7 +61,7 @@ Lists the games a room can be created for, with their display names (Polish, for
 }
 ```
 
-(The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated. A mission's `title` and `card` (`front` and `back`, the mission card) and a helper's `name` and `description` are Polish user-facing texts.
+(The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) An equipment card has a `number` and an optional `unlock` condition (`null` when it is usable from the start): `{"cut": {"value": 1, "count": 2}}` means the card can be used once at least two wires of the number 1 are cut. For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated. A mission's `title` and `card` (`front` and `back`, the mission card) and a helper's `name` and `description` are Polish user-facing texts.
 
 ### `POST /api/rooms`
 
@@ -265,10 +268,10 @@ The server lists only the cheapest payment combinations: no listed option pays a
     "tokens_left": {"number:1": 2, "number:2": 2, "number:3": 2},
     "owners": [0, 1, 2, 0],
     "stands": [
-      [{"state": "hidden", "wire": "number:2"}, {"state": "hidden", "wire": "number:7"}],
-      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}],
-      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}],
-      [{"state": "hidden", "wire": "number:3"}, {"state": "hidden", "wire": "number:9"}]
+      [{"state": "hidden", "wire": "number:2", "mark": null}, {"state": "hidden", "wire": "number:7", "mark": null}],
+      [{"state": "hidden", "wire": null, "mark": null}, {"state": "hidden", "wire": null, "mark": null}],
+      [{"state": "hidden", "wire": null, "mark": null}, {"state": "hidden", "wire": null, "mark": null}],
+      [{"state": "hidden", "wire": "number:3", "mark": null}, {"state": "hidden", "wire": "number:9", "mark": null}]
     ],
     "log": [], "log_len": 0
   },
@@ -350,6 +353,10 @@ Polish UI name: **Kable**. A cooperative deduction game for 2-5 players (the mis
 
 **Setup marks.** Before the first turn each seat in order, starting with the captain, marks one of its own numbered wires with a public info token (`mark` moves, `view.marking` is `true`). There are two tokens per value for the whole game (`view.tokens_left`): setup marks, tokens of failed guesses and announcements all draw from that pool. When the pool of a value is empty no token is placed (a failed guess leaves the wire face down, and the table learns it from `no_token` in the log). A mission may switch the marks off.
 
+**Mark slots.** Every wire position of a stand has a mark slot in front of it (`stands[s][i].mark`). A token stays in its slot for the rest of the game: also after the wire is cut, and the owner sees the marks on their own wires too (a `mark` is public). The mark's value is stored apart from the wire: `mark.wire` is the key the token shows, `stands[s][i].wire` is the wire itself. They are equal unless the mission rule `rules.mark_value` is `"adjacent"`: then a **setup mark** may show the wire's value or the value one below or above (only values in play that still have a token in `tokens_left`; the token comes from the pool of the shown value). Under `adjacent` every setup mark has `exact: false` (even a truthful one): the others only learn that the wire is the shown value or its neighbour, so such a wire stays `null` for them. Tokens of failed guesses, announcements and `face_up_start` wires always show the true type (`exact: true`). A mark travels with its wire when `swap_wires` sorts a stand again.
+
+**Equipment unlocks.** A shared equipment card may be **locked** (`unlocked: false`) until its `unlock` condition holds. A locked card has no moves in `legal`, `act` refuses it with `illegal_move`, and a passive card (`absorb_failure`) does not work. `progress` (`{"have", "need"}`) shows how far the condition is; it is `null` for a card without one.
+
 On a turn the active seat takes any number of **free actions** (use equipment, announce a wire) and then one **main action** that ends the turn:
 
 - **guess**: point at an uncut wire on a stand of another seat and name one of **your own** uncut wires (stand and slot); its type is the guess. If the pointed-at wire has that type, exactly those two wires are cut. If not, the shared failure counter advances and the pointed-at wire gets a public info token (unless the mission uses hidden tokens or the pool of its value is empty). Revealing a game-ending wire (hazard) loses at once,
@@ -383,28 +390,52 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
     "outcome": null,
     "toggles": {"solo_cut": true, "public_claims": true},
     "rules": {"hidden_tokens": false, "sequence": [], "turn_limit": null, "communication": false,
-              "setup_marks": true, "helpers": true},
+              "setup_marks": true, "helpers": true, "mark_value": "exact"},
     "wires": [
       {"key": "number:1", "kind": "number", "value": 1, "copies": 4, "nameable": true, "ends_game_on_cut": false}
     ],
     "equipment": [
-      {"id": "example-spyglass", "description": "Example card: the active player secretly looks at one face-down wire of another player.",
-       "uses": 2, "uses_left": 1, "effect": {"type": "peek"}}
+      {"id": "example-spyglass", "number": 4,
+       "description": "Example card: the active player secretly looks at one face-down wire of another player. Usable from the start.",
+       "uses": 2, "uses_left": 1, "effect": {"type": "peek"},
+       "unlock": null, "unlocked": true, "progress": null},
+      {"id": "example-parity-probe", "number": 1,
+       "description": "Example card: the table learns whether one face-down wire of another player is odd or even. Locked until two wires of value 1 are cut.",
+       "uses": 2, "uses_left": 2, "effect": {"type": "reveal_parity", "modulus": 2},
+       "unlock": {"cut": {"value": 1, "count": 2}}, "unlocked": false, "progress": {"have": 1, "need": 2}}
     ],
     "helpers": [
       {"seat": 0, "id": "helper-sapper", "name": "...", "description": "...", "effect": {"type": "double_detector"},
-       "uses": 1, "uses_left": 1, "used": false}
+       "uses": 1, "uses_left": 1, "used": false, "side": "front"},
+      {"seat": 1, "id": "helper-dispatcher", "name": "...", "description": "...", "effect": {"type": "double_detector"},
+       "uses": 1, "uses_left": 0, "used": true, "side": "back"}
     ],
     "announced": [false, false, false],
     "marking": false,
     "marked": [true, true, true],
     "tokens_left": {"number:1": 2, "number:2": 1, "number:3": 0},
+    "track": {
+      "numbers": [
+        {"value": 1, "total": 4, "cut": 1},
+        {"value": 2, "total": 4, "cut": 0},
+        {"value": 3, "total": 4, "cut": 0}
+      ],
+      "specials": [
+        {"wire": "hazard:3.5", "kind": "hazard", "pos": 3.5, "total": 1, "cut": 0, "revealed": 0, "ends_game_on_cut": true},
+        {"wire": "neutral:6.25", "kind": "neutral", "pos": 6.25, "total": 2, "cut": 1, "revealed": 1, "ends_game_on_cut": false}
+      ]
+    },
     "owners": [0, 1, 2, 0],
     "stands": [
-      [{"state": "hidden", "wire": "number:2"}, {"state": "cut", "wire": "number:5"}, {"state": "marked", "wire": "number:9"}],
-      [{"state": "hidden", "wire": null}, {"state": "marked", "wire": "number:6"}, {"state": "cut", "wire": "number:11"}],
-      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}, {"state": "cut", "wire": "number:8"}],
-      [{"state": "hidden", "wire": "number:4"}]
+      [{"state": "hidden", "wire": "number:2", "mark": null},
+       {"state": "cut", "wire": "number:5", "mark": {"wire": "number:5", "exact": true}},
+       {"state": "marked", "wire": "number:9", "mark": {"wire": "number:9", "exact": true}}],
+      [{"state": "hidden", "wire": null, "mark": null},
+       {"state": "marked", "wire": "number:6", "mark": {"wire": "number:6", "exact": true}},
+       {"state": "cut", "wire": "number:11", "mark": null}],
+      [{"state": "hidden", "wire": null, "mark": null}, {"state": "hidden", "wire": null, "mark": null},
+       {"state": "cut", "wire": "number:8", "mark": null}],
+      [{"state": "hidden", "wire": "number:4", "mark": null}]
     ],
     "log": [
       {"n": 5, "type": "guess", "actor": 0, "target": {"stand": 1, "slot": 1}, "own": {"stand": 0, "slot": 0},
@@ -448,16 +479,17 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
 | `failures`, `failure_limit` | The shared failure counter and the loss threshold. |
 | `outcome` | `null` while the game runs, then `{"result": "won"}` or `{"result": "lost", "cause": <cause>}` with cause `failure_limit`, `hazard`, `turn_limit` or `stalemate`. |
 | `toggles` | `solo_cut` (solo cuts allowed) and `public_claims` (the wire named in a wrong guess is public, so it appears in the log). |
-| `rules` | `hidden_tokens` (a wrong guess leaves no info token), `sequence` (ordered groups of wire keys: a type can only be named once every wire of the earlier groups is cut), `turn_limit` (main actions after which an unwon game is lost, or `null`), `communication` (every seat may announce one wire once), `setup_marks` (every seat marks one own wire before the first turn) and `helpers` (every seat holds a helper card). |
+| `rules` | `hidden_tokens` (a wrong guess leaves no info token), `sequence` (ordered groups of wire keys: a type can only be named once every wire of the earlier groups is cut), `turn_limit` (main actions after which an unwon game is lost, or `null`), `communication` (every seat may announce one wire once), `setup_marks` (every seat marks one own wire before the first turn), `helpers` (every seat holds a helper card) and `mark_value` (`"exact"`, the default: a mark shows its wire; `"adjacent"`: a setup mark may show the wire's value or one below or above, see [Mark slots](#wire-coop)). |
 | `wires` | The wire types in play, sorted by sort position: `key`, `kind`, `value` (the number, or `null` for special wires), `copies` in play, `nameable` (can be named in a guess), `ends_game_on_cut` (a hazard). Public. |
-| `equipment` | The team's cards: `id`, `description`, `uses`, `uses_left` and the `effect` (`peek`, `reveal_parity` with `modulus`, `compare` with `or_equal`, `double_guess`, `absorb_failure`, `swap_wires`). |
-| `helpers` | One entry per seat, in seat order (empty when the mission has no helpers): `seat`, `id`, Polish `name` and `description`, `effect` (`{"type": "double_detector"}`), `uses` (always 1 for now), `uses_left` and `used` (`uses_left` is 0 once used). Public. |
+| `equipment` | The team's cards: `id`, `number` (or `null`), `description`, `uses`, `uses_left`, the `effect` (`peek`, `reveal_parity` with `modulus`, `compare` with `or_equal`, `double_guess`, `absorb_failure`, `swap_wires`) and the lock state: `unlock` (the condition, `{"cut": {"value": 1, "count": 2}}`, or `null`), `unlocked` (the card may be used now; `true` when there is no condition) and `progress` (`{"have": 1, "need": 2}`, `null` without a condition; `have` counts the cut wires of that number and may exceed `need`). A locked card is not in `legal`. Public. |
+| `helpers` | One entry per seat, in seat order (empty when the mission has no helpers): `seat`, `id`, Polish `name` and `description`, `effect` (`{"type": "double_detector"}`), `uses` (always 1 for now), `uses_left`, `used` (`uses_left` is 0 once used) and `side`: the card is two-sided, `"front"` while unused and `"back"` once used. Public. |
+| `track` | The public progress track, for drawing a track with the special wires between the numbers. `numbers`: one entry per value `1`-`12` (more if a mission uses higher numbers): `value`, `total` (wires of that value in play, `0` if none) and `cut`. `specials`: the special wire types in play (no number), sorted by sort position: `wire` (key), `kind`, `pos` (sort position, e.g. `3.5` lies between the numbers 3 and 4), `total` (copies in play), `cut`, `revealed` (uncut copies that are face up with a token) and `ends_game_on_cut`. Public. |
 | `announced` | Per seat: has announced a wire already. |
 | `marking` | `true` while the setup marks go on: `active` is the seat to mark and its legal moves are `mark` moves (only for wires whose value still has a token in `tokens_left`). |
 | `marked` | Per seat: has made its setup mark already. All `false` at the start of the marking, all `true` once it is over (and when the mission has no setup marks, always `false`). One mark per seat, even for a seat with two stands. |
 | `tokens_left` | Info tokens left in the pool per numbered wire key (two per value at the start, for the whole game). A key with `0` takes no more tokens. |
 | `owners` | The seat that holds each stand. |
-| `stands` | One list per stand, in stand order, each wire `{"state", "wire"}`; see below. |
+| `stands` | One list per stand, in stand order, each wire `{"state", "wire", "mark"}`; see below. |
 | `log` | The newest public events, at most 40, oldest first; see below. |
 | `log_len` | Events in the whole log. Every entry has its position `n`, so a client can skip entries it already has. |
 
@@ -466,10 +498,17 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
 Each wire in `stands` has a `state`:
 
 - `hidden`: face down. `wire` is its key **only on the receiving seat's own stands**, or for another seat's wire that the receiving seat has peeked at (the `peek` equipment). Otherwise `wire` is `null`.
-- `marked`: face down with a public info token (after a setup mark, a wrong guess, a `face_up_start` setup or an announcement). The wire is known to everybody, `wire` is its key.
+- `marked`: face down with a public info token (after a setup mark, a wrong guess, a `face_up_start` setup or an announcement). The wire is known to everybody, `wire` is its key, **except** for a setup mark under `mark_value: adjacent` (`mark.exact` is `false`): there `wire` is `null` for everybody but the owner, because the token may be one off.
 - `cut`: cut and revealed, `wire` is its key.
 
-Everything else is public: the failure counter, the equipment and its uses, the helper cards and whether they are used, the token pool, whose turn it is, and the `log`. A guess shows which own wire the actor named (its place), so a failed guess with `public_claims` pins that wire's type for everybody. A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `stands`. At the end of the game nothing more is revealed.
+`mark` is the token in the mark slot in front of the wire, `null` when there is none. It is public (also the owner sees it) and stays after the wire is cut: `{"wire": "number:5", "exact": true}`. `mark.wire` is the key the token shows, stored apart from `wire`: with `exact: true` it equals the wire, with `exact: false` the wire is `mark.wire` or its neighbour (a value one below or above). Example under `mark_value: adjacent`, seen by the owner (first) and by another seat (second) of a wire `number:2` that was marked as a 3:
+
+```json
+{"state": "marked", "wire": "number:2", "mark": {"wire": "number:3", "exact": false}}
+{"state": "marked", "wire": null,       "mark": {"wire": "number:3", "exact": false}}
+```
+
+Everything else is public: the failure counter, the equipment, its uses and lock state, the progress track, the helper cards and whether they are used, the token pool, whose turn it is, and the `log`. A guess shows which own wire the actor named (its place), so a failed guess with `public_claims` pins that wire's type for everybody. A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `stands`. At the end of the game nothing more is revealed.
 
 #### Log events
 
@@ -477,7 +516,7 @@ Every entry has `n` (its position in the log) and `type`. Wires are keys, equipm
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `mark` | `actor`, `own`, `wire` | A setup mark: the own wire at `own` got a token showing `wire`. |
+| `mark` | `actor`, `own`, `wire` | A setup mark: the own wire at `own` got a token showing `wire` (the shown value; under `mark_value: adjacent` it may differ from the wire's own type by one). |
 | `guess` | `actor`, `target`, `own`, `wire`, `hit`, `no_token` | A guess at `target` naming the own wire `own`. `wire` is the named type: always set on a hit, set on a miss only when `public_claims` is on, else `null`. `no_token`: a miss that left the wire face down because the token pool of its value is empty. |
 | `solo_cut` | `actor`, `wire`, `count` | A solo cut of `count` wires. |
 | `double_guess` | `actor`, `target`, `own`, `wires`, `hit`, `cut`, `no_token` | `own`: the two named own wires. `wires`: the two named keys (on a hit, or when `public_claims` is on), else `null`. `cut`: the type that was cut on a hit (the own wire of that type is cut). |
@@ -495,7 +534,7 @@ A move is a flat object with a `kind`. `legal` holds every move the seat may mak
 
 | `kind` | Fields | Type | Meaning |
 |---|---|---|---|
-| `mark` | `own` | setup | Put a public info token on your own face-down numbered wire at `own`, while `view.marking` is `true` (one per seat, in seat order, only for values whose pool is not empty). |
+| `mark` | `own`, optional `shows` | setup | Put a public info token on your own face-down numbered wire at `own`, while `view.marking` is `true` (one per seat, in seat order, only for values whose pool is not empty). Without `shows` the token shows the wire's own value. Under `mark_value: adjacent`, `shows` (a wire key) puts a token with the value one below or above the wire's (only values in play whose pool is not empty); `legal` then lists the plain mark and one entry per allowed `shows`. `shows` equal to the wire's own key is the plain mark. |
 | `guess` | `target`, `own` | main | Point at the uncut wire `target` on a stand of another seat and name your own uncut wire `own` (a type you may name now); a hit cuts exactly those two wires. |
 | `solo_cut` | `wire` | main | Cut all remaining copies of `wire`; you hold all of them. |
 | `double_guess` | `equipment`, `target`, `own`, `other` | main | Like `guess`, naming two own wires of different types; a hit if the wire has either type, and the own wire of that type is cut. |
@@ -512,6 +551,7 @@ All places (`target`, `own`, `a`, `b`, `other`) are `{"stand": 1, "slot": 3}`.
 
 ```json
 {"type": "act", "move": {"kind": "mark", "own": {"stand": 0, "slot": 1}}}
+{"type": "act", "move": {"kind": "mark", "own": {"stand": 0, "slot": 1}, "shows": "number:8"}}
 {"type": "act", "move": {"kind": "peek", "equipment": "example-spyglass", "target": {"stand": 1, "slot": 2}}}
 {"type": "act", "move": {"kind": "guess", "target": {"stand": 1, "slot": 2}, "own": {"stand": 0, "slot": 3}}}
 {"type": "act", "move": {"kind": "solo_cut", "wire": "number:3"}}
@@ -519,7 +559,7 @@ All places (`target`, `own`, `a`, `b`, `other`) are `{"stand": 1, "slot": 3}`.
 {"type": "act", "move": {"kind": "double_detector", "a": {"stand": 2, "slot": 0}, "b": {"stand": 2, "slot": 1}, "own": {"stand": 0, "slot": 1}}}
 ```
 
-Errors: `not_your_turn` when another seat is active (also while a bot is), `illegal_move` for a well-formed move the rules refuse (a target on an own stand, a wire that is not yours, no uses left, a guess during the setup marks), `bad_request` for an unknown `kind`, wire key or equipment id.
+Errors: `not_your_turn` when another seat is active (also while a bot is), `illegal_move` for a well-formed move the rules refuse (a target on an own stand, a wire that is not yours, no uses left, a locked equipment card, a `shows` that is not one off or not allowed by the mission, a guess during the setup marks), `bad_request` for an unknown `kind`, wire key or equipment id.
 
 #### `game_over`
 

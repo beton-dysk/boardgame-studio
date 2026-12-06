@@ -110,8 +110,10 @@ pub fn describe() -> Value {
                 .iter()
                 .map(|c| json!({
                     "id": c.id,
+                    "number": c.number,
                     "description": c.description,
                     "uses": c.uses,
+                    "unlock": c.unlock,
                     "effect": c.effect,
                 }))
                 .collect::<Vec<_>>(),
@@ -150,8 +152,14 @@ impl From<Spot> for SlotRef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Move {
-    /// Setup: put a public info token on one of your own wires.
-    Mark { own: Spot },
+    /// Setup: put a public info token on one of your own wires. It shows the
+    /// wire's own value, or, under the mission rule `mark_value: adjacent`,
+    /// the value `shows` (a wire key one below or above the wire's value).
+    Mark {
+        own: Spot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shows: Option<String>,
+    },
     /// Point at a wire on a stand of another seat and name one of your own
     /// wires (its type is the guess).
     Guess { target: Spot, own: Spot },
@@ -212,7 +220,14 @@ impl Names<'_> {
 
     fn action(&self, mv: &Move) -> Result<Action, RoomError> {
         Ok(match mv {
-            Move::Mark { own } => Action::Mark { own: (*own).into() },
+            Move::Mark { own, shows: None } => Action::Mark { own: (*own).into() },
+            Move::Mark {
+                own,
+                shows: Some(key),
+            } => Action::MarkAs {
+                own: (*own).into(),
+                shown: self.wire(key)?,
+            },
             Move::Guess { target, own } => Action::Guess {
                 target: (*target).into(),
                 own: (*own).into(),
@@ -262,7 +277,14 @@ impl Names<'_> {
         let wire = |w| self.key(w).to_string();
         let card = |c| self.id(c).to_string();
         match action {
-            Action::Mark { own } => Move::Mark { own: own.into() },
+            Action::Mark { own } => Move::Mark {
+                own: own.into(),
+                shows: None,
+            },
+            Action::MarkAs { own, shown } => Move::Mark {
+                own: own.into(),
+                shows: Some(wire(shown)),
+            },
             Action::Guess { target, own } => Move::Guess {
                 target: target.into(),
                 own: own.into(),
@@ -458,7 +480,15 @@ impl WireMatch {
             .iter()
             .map(|row| {
                 row.iter()
-                    .map(|s| json!({"state": s.state, "wire": s.wire.map(|w| names.key(w))}))
+                    .map(|s| {
+                        json!({
+                            "state": s.state,
+                            "wire": s.wire.map(|w| names.key(w)),
+                            "mark": s.mark.map(|m| json!({
+                                "wire": names.key(m.value), "exact": m.exact,
+                            })),
+                        })
+                    })
                     .collect()
             })
             .collect();
@@ -472,10 +502,13 @@ impl WireMatch {
             .equipment
             .iter()
             .zip(&view.uses_left)
-            .map(|(c, left)| {
+            .zip(&view.equipment_status)
+            .map(|((c, left), status)| {
                 json!({
-                    "id": c.id, "description": c.description, "uses": c.uses,
-                    "uses_left": left, "effect": c.effect,
+                    "id": c.id, "number": c.number, "description": c.description,
+                    "uses": c.uses, "uses_left": left, "effect": c.effect,
+                    "unlock": c.unlock, "unlocked": status.unlocked,
+                    "progress": status.progress.map(|p| json!({"have": p.have, "need": p.need})),
                 })
             })
             .collect();
@@ -498,14 +531,13 @@ impl WireMatch {
         let helpers: Vec<Value> = view
             .helper_of
             .iter()
-            .zip(&view.helper_used)
-            .enumerate()
-            .map(|(seat, (&card, &used))| {
+            .zip(&view.helper_cards)
+            .map(|(&card, c)| {
                 let h = &view.helpers[card];
                 json!({
-                    "seat": seat, "id": h.id, "name": h.name, "description": h.description,
-                    "effect": h.effect, "uses": 1, "uses_left": u32::from(!used),
-                    "used": used,
+                    "seat": c.seat, "id": h.id, "name": h.name, "description": h.description,
+                    "effect": h.effect, "uses": 1, "uses_left": u32::from(!c.used),
+                    "used": c.used, "side": c.side,
                 })
             })
             .collect();
@@ -523,6 +555,19 @@ impl WireMatch {
             .filter(|(t, _)| t.value.is_some())
             .map(|(t, &n)| (t.key.clone(), json!(n)))
             .collect();
+        let track = json!({
+            "numbers": view.track.numbers,
+            "specials": view
+                .track
+                .specials
+                .iter()
+                .map(|s| json!({
+                    "wire": s.key, "kind": s.kind, "pos": s.pos, "total": s.total,
+                    "cut": s.cut, "revealed": s.revealed,
+                    "ends_game_on_cut": s.ends_game_on_cut,
+                }))
+                .collect::<Vec<_>>(),
+        });
         json!({
             "type": "state",
             "step": self.step,
@@ -542,6 +587,7 @@ impl WireMatch {
                     "communication": view.rules.communication,
                     "setup_marks": view.rules.setup_marks,
                     "helpers": view.rules.helpers,
+                    "mark_value": view.rules.mark_value,
                 },
                 "wires": wires,
                 "equipment": equipment,
@@ -550,6 +596,7 @@ impl WireMatch {
                 "marking": view.marking,
                 "marked": marked,
                 "tokens_left": tokens_left,
+                "track": track,
                 "owners": view.owners,
                 "stands": stands,
                 "log": log,
@@ -590,7 +637,19 @@ impl Match for WireMatch {
         let mv: Move = serde_json::from_value(mv.clone())
             .map_err(|e| RoomError::new(ErrorCode::BadRequest, e.to_string()))?;
         let view = self.game.view(seat);
-        let action = self.names(&view).action(&mv)?;
+        let mut action = self.names(&view).action(&mv)?;
+        // Showing the wire's own value is the plain mark.
+        if let Action::MarkAs { own, shown } = action {
+            let own_wire = self
+                .game
+                .stands
+                .get(own.stand)
+                .and_then(|row| row.get(own.slot))
+                .map(|s| s.wire);
+            if own_wire == Some(shown) {
+                action = Action::Mark { own };
+            }
+        }
         self.game.apply(&[(seat, action)]).map_err(|e| match e {
             WireError::NotYourTurn => RoomError::new(ErrorCode::NotYourTurn, e.to_string()),
             WireError::GameOver => RoomError::new(ErrorCode::NotRunning, e.to_string()),

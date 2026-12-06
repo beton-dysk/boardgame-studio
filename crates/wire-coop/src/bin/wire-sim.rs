@@ -15,7 +15,7 @@ use wire_coop::sim::{
     compare_players, format_table, game_seed, run_game, summarize, to_csv, AgentKind, GameRecord,
     Summary,
 };
-use wire_coop::{Config, Effect};
+use wire_coop::{Config, Effect, Unlock};
 
 const USAGE: &str = "\
 usage: wire-sim [options]
@@ -200,11 +200,17 @@ fn run(args: Args) -> Result<(), String> {
         }
         println!("equipment:");
         for c in &cards.equipment {
+            let unlock = match c.unlock {
+                Some(Unlock::Cut(u)) => format!("unlock: {} cut of value {}", u.count, u.value),
+                None => "unlocked".to_string(),
+            };
             println!(
-                "{}\t{} x{}\t{}",
+                "{}\t{}\t{} x{}\t{}\t{}",
+                c.number.map_or(String::new(), |n| n.to_string()),
                 c.id,
                 effect_name(&c.effect),
                 c.uses,
+                unlock,
                 c.description.as_deref().unwrap_or("")
             );
         }

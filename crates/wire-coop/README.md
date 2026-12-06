@@ -19,6 +19,7 @@ The crate ships rules, a deduction bot and a batch simulator. Missions, equipmen
   A player may use any wire on any of their stands, but takes only one action per turn. Every pointing targets one **stand** (and a slot in it), never a seat, and a player may never point at their own stands.
 - **Setup marks.** Before the first turn each player in seat order, starting with the captain, marks one of their own numbered wires with a public **info token** showing its value (one mark per player, even with two stands). Special wires (no value) cannot be marked. A mission may switch the marks off (`rules.setup_marks: false`).
 - **Token pool.** There are **two tokens per value for the whole game**. Setup marks, the token a failed guess puts on a wire, announcements and wires that start face up all draw from that one pool, and a token on a cut wire stays on the table. When the pool of a value is empty no token is placed: a setup mark of that value is not allowed, and a failed guess at a wire of that value leaves it face down. That absence is public (the log says `no_token`, and `View.tokens_left` shows the pool), so the table learns that the wire is of a value whose pool is empty; the deduction and the bot use it. Wires without a value (special wires) take no token from the pool and always get one after a failed guess.
+- **Mark slots.** Every wire position of a stand has a mark slot in front of it. A token sits in its slot for the rest of the game: it stays after the wire is cut, and the owner sees it too (`Slot::mark`, `SlotView::mark`, public to every seat). The shown value is stored apart from the wire (`Mark { value, exact }`). By default it is the wire's own type. The mission rule `rules.mark_value: "adjacent"` lets a **setup** mark show the wire's value **or the value one below or above** (only values that are in play and still have a token in the pool; the token comes from the pool of the *shown* value). Under it `Action::Mark { own }` shows the true value and `Action::MarkAs { own, shown }` another one; `legal_actions` lists both, and the log event `Mark { wire }` carries the shown value. Every setup mark is then `exact: false` (even a truthful one), so the others only learn that the wire is the shown value or its neighbour: the view hides the wire of such a token, `Knowledge` narrows its domain to the shown value ±1 instead of assuming `mark == wire`, and `determinize` samples both. Tokens of failed guesses, announcements and face-up wires always show the true type. A mark moves with its wire when `swap_wires` sorts a stand again, and a wire with a token is not a target of the information cards.
 - **Helpers.** Every player gets one **helper card** (`data/helpers.json`). For now every helper has the same one-use ability, the **double detector** (below). A mission may switch helpers off (`rules.helpers: false`).
 - On a turn the active player does exactly one **main action**:
   - **Guess:** point at one uncut wire on a stand of another player and name one of your **own** uncut wires (stand and slot); its type is the guess. You choose the own wire up front, so nobody can read anything into how long you think (for example about holding several copies). Right: exactly those two wires are cut (revealed). Wrong: the shared **failure counter** advances by 1, the pointed-at wire gets a public info token showing its true type (if the pool of that value allows), and the named own wire is public: its type is known to everybody, unless the mission turns `public_claims` off.
@@ -51,6 +52,7 @@ All are optional and set in the `rules` and `setup` objects of a mission (detail
 | `setup.face_up_start` | Wires per stand (random) that start face up, with a public info token from the pool (a wire whose pool is empty stays face down). |
 | `rules.setup_marks` | Every player marks one own wire before the first turn (default `true`). |
 | `rules.helpers` | Every player gets a helper card (default `true`). |
+| `rules.mark_value` | What a setup mark may show: `exact` (default, the wire's own value) or `adjacent` (its value or one below or above; see [Mark slots](#rules)). |
 | `rules.communication` | Every player may announce the type of one of their own face-down wires once per game (a free action); it gets a public info token when the pool of its value allows. |
 
 ### Equipment
@@ -65,6 +67,12 @@ Equipment cards are held by the team (the config lists them; the simulator takes
 | `absorb_failure` | none | passive | A wrong guess does not advance the failure counter (a hazard is not absorbed). Each absorbed failure spends one use. |
 | `swap_wires` | none | free | Two players swap one face-down wire each, blindly; both stands are sorted again, so facts about those stands from before are stale. |
 | `peek` | none | free | The actor secretly sees one face-down wire of another player. |
+
+**Numbers and unlocks.** A card may have a `number` (unique among the cards that have one) and an `unlock` condition, for example `{"cut": {"value": 1, "count": 2}}`: the card is usable only once at least two wires of the numbered value 1 are cut (by guesses, double guesses, detectors or solo cuts). Until then it is **locked**: its actions are not in `legal_actions`, applying one is refused (`still locked`), and a passive card (`absorb_failure`) does not work. A card without `unlock` is usable from the start. The view lists the state per card in `View.equipment_status` (`unlocked`, and `progress` `{have, need}` for a card with a condition); the condition itself is in `View.equipment[i].unlock`. Cutting more wires than needed keeps the card unlocked; uses are counted apart (`uses_left`). The built-in cards are numbered 1-4: the parity probe unlocks with two cut 1s, the twin guess with two cut 2s, the safety fuse with two cut 3s, the spyglass has no condition. The bot only sees legal actions, so it never uses a locked card.
+
+### Progress track and helper cards in the view
+
+`View.track` is public and lets a client draw a track with the special wires between the numbers: `numbers` has one entry per value `1..=12` (more if a mission uses higher values) with `total` (wires of that value in play, 0 if none) and `cut`; `specials` has one entry per special wire type in play (no number) with `wire` (index into `View.wires`), `key`, `kind`, `pos` (the sort position, for example `3.5` between the numbers 3 and 4), `total`, `cut`, `revealed` (uncut copies that are face up with a token) and `ends_game_on_cut`, sorted by position. `View.helper_cards` lists one entry per seat with its helper `card` (index into `View.helpers`), `used` and `side`: a two-sided card shows its `front` while unused and its `back` once used.
 
 ## Ids
 
@@ -130,7 +138,8 @@ Every type needs its own sort position over the whole registry (a clash is a loa
     "turn_limit": 40,
     "communication": true,
     "setup_marks": true,
-    "helpers": true
+    "helpers": true,
+    "mark_value": "exact"
   }
 }
 ```
@@ -154,6 +163,7 @@ Every type needs its own sort position over the whole registry (a clash is a loa
 | `rules.communication` | One announcement per player (default `false`). |
 | `rules.setup_marks` | Every player marks one own wire before the first turn (default `true`). |
 | `rules.helpers` | Every player gets a helper card (default `true`). |
+| `rules.mark_value` | `"exact"` (default) or `"adjacent"`: a setup mark may show the wire's value or one below or above (see [Rules](#rules)). The built-in `example-adjacent` mission uses it. |
 
 The wires are shuffled and dealt round-robin over the stands (sizes differ by at most one wire), each stand is sorted, `face_up_start` wires per stand are marked, the captain starts the setup marks, and a seeded random seat takes the first turn after them.
 
@@ -164,7 +174,8 @@ The wires are shuffled and dealt round-robin over the stands (sizes differ by at
 ```json
 {
   "equipment": [
-    {"id": "my-lens", "description": "...", "uses": 2, "effect": {"type": "peek"}},
+    {"id": "my-lens", "number": 1, "description": "...", "uses": 2,
+     "unlock": {"cut": {"value": 1, "count": 2}}, "effect": {"type": "peek"}},
     {"id": "my-mod3", "uses": 1, "effect": {"type": "reveal_parity", "modulus": 3}},
     {"id": "my-order", "uses": 2, "effect": {"type": "compare", "or_equal": true}}
   ]
@@ -174,10 +185,12 @@ The wires are shuffled and dealt round-robin over the stands (sizes differ by at
 | Field | Meaning |
 |---|---|
 | `id` | Unique card id. |
+| `number` | Number of the card (1, 2, ...), unique among the cards that have one. Optional. |
+| `unlock` | Optional unlock condition. `{"cut": {"value": 1, "count": 2}}`: usable once at least `count` wires of the numbered `value` are cut. Without it the card is usable from the start. A locked card is not a legal action. |
 | `uses` | Uses per game, at least 1. |
 | `effect` | `{"type": ...}` plus the parameters of the [effect](#equipment): `reveal_parity`, `compare`, `double_guess`, `absorb_failure`, `swap_wires` or `peek`. |
 
-The built-in examples are `example-parity-probe` (`reveal_parity`), `example-twin-guess` (`double_guess`), `example-safety-fuse` (`absorb_failure`) and `example-spyglass` (`peek`).
+The built-in examples are `example-parity-probe` (number 1, `reveal_parity`, unlocks with two cut 1s), `example-twin-guess` (2, `double_guess`, two cut 2s), `example-safety-fuse` (3, `absorb_failure`, two cut 3s) and `example-spyglass` (4, `peek`, no condition). `wire-sim --list` shows numbers and conditions.
 
 ### Helpers: `data/helpers.json`
 
@@ -202,7 +215,7 @@ The five built-in helpers (`helper-sapper`, `-dispatcher`, `-electrician`, `-ins
 
 ### Built-in missions
 
-The eight built-in missions are numbered and have a Polish title and mission card (ids and numbers: `example-basic` 1 "Pierwsze cięcie", `-short` 2 "Krótka seria", `-neutral` 3 "Kable bez numeru", `-hazard` 4 "Pole minowe", `-ordered` 5 "Po kolei", `-silent` 6 "Cisza w eterze", `-blind-tokens` 7 "Ślepe żetony", `-countdown` 8 "Wyścig z czasem").
+The nine built-in missions are numbered and have a Polish title and mission card (ids and numbers: `example-basic` 1 "Pierwsze cięcie", `-short` 2 "Krótka seria", `-neutral` 3 "Kable bez numeru", `-hazard` 4 "Pole minowe", `-ordered` 5 "Po kolei", `-silent` 6 "Cisza w eterze", `-blind-tokens` 7 "Ślepe żetony", `-countdown` 8 "Wyścig z czasem", `-adjacent` 9 "Niepewne znaki": the `mark_value: adjacent` rule).
 
 **To add content:** write a missions and/or equipment file, then run `wire-sim --missions-file my-missions.json --equipment-file my-cards.json --equipment my-lens --mission my-mission` (or `--compare`). In code, `Config { registry, mission, equipment, helpers }` takes them too (`Config::new(mission).with_equipment(cards)`, with the built-in helpers).
 
@@ -222,7 +235,7 @@ let mut game = WireCoop::new_game(&config, 4, 1).unwrap();
 - `WireCoop::new_with_deal(config, players, deal)` starts a game with a chosen deal (`deal[s]` lists the wire keys of stand `s`, one list per stand; seat 0 starts and seat `p` holds helper card `p`; nothing starts face up); used by the tests and handy for puzzles. `stand_owners(players)` and `stand_count(players)` give the layout.
 - `View` holds the own stands (all wires), the others' stands (only cut and marked wires, and the wires the viewer peeked at), `owners`, the table of wire types, the failure counter and limit, the rules, the equipment with `uses_left`, the helper cards with `helper_used`, the token pool `tokens_left`, whether the setup marks are going on (`marking`), who announced, the active seat, the outcome and the public log.
 - `Action` JSON (`card` is the index of the equipment card, a place is `{"stand": 1, "slot": 3}`):
-  - `{"type": "mark", "own": place}`,
+  - `{"type": "mark", "own": place}` and, under `mark_value: adjacent`, `{"type": "mark_as", "own": place, "shown": wire_id}`,
   - `{"type": "guess", "target": place, "own": place}`, `{"type": "solo_cut", "wire": 5}`,
   - `{"type": "double_guess", "card": 0, "target": place, "own": place, "other": place}`,
   - `{"type": "double_detector", "a": place, "b": place, "own": place}`,
@@ -305,6 +318,7 @@ The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`)
 - `tests/setup_and_helpers.rs`: the setup marks (seat order, one per player, the pool limit of two per value, no marks on special wires, the mission switch), the shared token pool (marks, failed guesses and announcements draw from it, no token when it is empty, the deduction from a missing token), the bot's mark, and the helper cards (double detector with own-wire choice, lower index on a double match, a miss counted at the first wire, single use, views never leak hidden wires).
 - `tests/mission_rules.rs`: `hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`, `face_up_start` and `communication`, on stands.
 - `tests/equipment.rs`: the equipment format and every effect (`reveal_parity`, `compare`, `double_guess` with the choice of two own wires, `absorb_failure`, `swap_wires`, `peek`), free actions, the JSON shape of actions and events, and property tests that the deduction stays sound (the real state is always consistent, the facts hold, determinizations reproduce the view) over random games with all effects, helpers and rules.
+- `tests/marks_unlocks_progress.rs`: mark slots (a token persists after the cut and the owner sees it, `mark_value` `exact` and `adjacent` with the shown value apart from the wire, the deduction and determinization not assuming `mark == wire`), equipment numbers and unlock conditions (data and loader errors, locked cards missing from the legal actions and refused, a locked `absorb_failure` not working, the bot never using a locked card), the progress track (cut counts per value, special wires with positions and cut/revealed state) and the used/unused helper cards.
 - `tests/data.rs`: the built-in files and the loader errors.
 - `tests/cards_data.rs`: mission numbers (1..n, unique, sorted), Polish titles and mission cards, and the helpers file, with their loader errors.
 - `tests/schema.rs`: the JSON Schemas accept and reject what the loaders do.
