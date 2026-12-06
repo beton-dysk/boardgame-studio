@@ -32,7 +32,7 @@ import {
   type WireUi,
 } from './wire';
 import { animate } from './wire-anim';
-import { tableView, type Picks } from './wire-table';
+import { tableView, tbl, type Picks } from './wire-table';
 import { wireChipSvg, wireDefsSvg } from './wire-svg';
 
 export { initialUi };
@@ -41,7 +41,6 @@ export { initialUi };
 
 // Which side of a card is up survives redraws (the table redraws on every state).
 const cardSide = new Map<string, boolean>();
-let rulesOpen = false;
 
 /** `Gracze: 2–5.` becomes a bold label and its text; other lines stay plain. */
 function cardLine(line: string): HTMLElement {
@@ -286,10 +285,7 @@ function marksView(ctx: WireTableCtx): HTMLElement | null {
   return h(
     'section.w-marks',
     h('h3', 'Oznacz jeden swój kabel'),
-    h(
-      'p.hint',
-      `Zanim ruszy gra, każdy gracz po kolei (od kapitana) kładzie żeton na jednym swoim kablu. Oznaczyło ${done} z ${v.marked.length}. Pula żetonów (po 2 na wartość) leży na środku stołu.`,
-    ),
+    h('span.w-marks-count', { title: 'Oznaczyli już' }, `${done}/${v.marked.length}`),
   );
 }
 
@@ -417,7 +413,6 @@ function logView(ctx: WireTableCtx): HTMLElement {
   const lines = [...v.log].reverse();
   return h(
     'section.w-log',
-    h('h3', 'Dziennik'),
     lines.length
       ? h(
           'ol.w-log-list',
@@ -433,29 +428,56 @@ function endView(ctx: WireTableCtx): HTMLElement | null {
   const t = outcomeText(outcome);
   return h(
     `section.w-end.${outcome.result}`,
-    h('h2', t.title),
-    h('p', t.detail),
-    h('p.hint', `Porażki: ${ctx.state.view.failures}/${ctx.state.view.failure_limit} · wykonane akcje: ${ctx.state.view.turn}`),
-    h('button.primary.w-again', { type: 'button', onclick: ctx.playAgain }, 'Zagraj ponownie'),
-    h('button.w-new', { type: 'button', onclick: ctx.newGame }, 'Wróć do wyboru gry'),
+    h('div.w-end-text', h('h2', t.title), h('p', t.detail)),
+    h('p.hint', `Porażki: ${ctx.state.view.failures}/${ctx.state.view.failure_limit} · akcje: ${ctx.state.view.turn}`),
+    h('div.w-end-buttons', h('button.primary.w-again', { type: 'button', onclick: ctx.playAgain }, 'Zagraj ponownie'), h('button.w-new', { type: 'button', onclick: ctx.newGame }, 'Wybór gry')),
   );
 }
 
 function rulesView(ctx: WireTableCtx): HTMLElement {
   const notes = ruleNotes(ctx.state.view);
   return h(
-    'details.w-rules',
-    {
-      open: rulesOpen,
-      ontoggle: (e: Event) => (rulesOpen = (e.target as HTMLDetailsElement).open),
-    },
-    h('summary', 'Zasady tej misji'),
+    'section.w-rules',
     ctx.mission ? missionCard(ctx.mission, 'table') : null,
     h('h4.w-rules-sub', 'W skrócie, przy tym stole'),
     h('ul', [
       h('li', 'Trafione kable przecinają się parami; wygrywacie, gdy przetniecie wszystkie.'),
       ...notes.map((n) => h('li', n)),
     ]),
+  );
+}
+
+/** The side panel (log and rules): closed by default, opened from the buttons in the status bar. */
+function sideButtons(ctx: WireTableCtx): HTMLElement {
+  const btn = (panel: 'log' | 'rules', label: string, title: string) =>
+    h(
+      `button.w-side-btn${tbl.side === panel ? '.on' : ''}`,
+      {
+        type: 'button',
+        'data-panel': panel,
+        title,
+        'aria-expanded': tbl.side === panel,
+        onclick: () => {
+          tbl.side = tbl.side === panel ? null : panel;
+          ctx.setUi(ctx.ui);
+        },
+      },
+      label,
+    );
+  return h('div.w-side-btns', btn('log', 'Dziennik', 'Dziennik gry'), btn('rules', 'Zasady', 'Zasady tej misji'));
+}
+
+function sideDrawer(ctx: WireTableCtx): HTMLElement {
+  return h(
+    `aside.w-side${tbl.side ? '.open' : ''}`,
+    { id: 'w-side', 'data-panel': tbl.side ?? '' },
+    h(
+      'div.w-side-head',
+      h('b', tbl.side === 'rules' ? 'Zasady' : 'Dziennik'),
+      h('button', { type: 'button', class: 'w-side-close', 'aria-label': 'Zamknij panel', onclick: () => ((tbl.side = null), ctx.setUi(ctx.ui)) }, '×'),
+    ),
+    h(`div.w-side-pane.log${tbl.side === 'log' ? '.on' : ''}`, logView(ctx)),
+    h(`div.w-side-pane.rules${tbl.side === 'rules' ? '.on' : ''}`, rulesView(ctx)),
   );
 }
 
@@ -478,16 +500,16 @@ export function renderWireTable(ctx: WireTableCtx): HTMLElement {
   const main = h(
     'main.table.wire',
     defs,
-    endView(ctx) ??
-      h(
-        `section.w-status${mineNow ? '.your-turn' : ''}`,
-        h('div', h('div.phase', `${missionTitle} · akcje: ${v.turn}`), h('div.status-text', turnText(v, ctx.text))),
-      ),
+    h(
+      `section.w-status${mineNow ? '.your-turn' : ''}`,
+      h('div.w-status-text', h('div.phase', `${missionTitle} · akcje: ${v.turn}`), h('div.status-text', turnText(v, ctx.text))),
+      sideButtons(ctx),
+    ),
+    endView(ctx),
     marksView(ctx),
     tableView(ctx, picks),
     actionPanel(ctx),
-    logView(ctx),
-    rulesView(ctx),
+    sideDrawer(ctx),
   );
   animate(main, v, ctx.room);
   return main;

@@ -243,20 +243,39 @@ export interface EquipmentEffect {
   or_equal?: boolean;
 }
 
+/** What has to be cut before an equipment card works. */
+export interface EquipmentUnlock {
+  cut: { value: number; count: number };
+}
+
 export interface WireEquipment {
   id: string;
+  /** The number printed on the card, or null. */
+  number?: number | null;
   description: string;
   uses: number;
   uses_left: number;
   effect: EquipmentEffect;
+  unlock?: EquipmentUnlock | null;
+  /** The card may be used now (true without a condition). */
+  unlocked?: boolean;
+  progress?: { have: number; need: number } | null;
 }
 
 export type SlotState = 'hidden' | 'marked' | 'cut';
+
+/** The token in the mark slot of a wire; it stays after the wire is cut. */
+export interface WireMark {
+  /** The key the token shows (may differ from the wire under `mark_value: adjacent`). */
+  wire: WireKey;
+  exact: boolean;
+}
 
 export interface WireSlot {
   state: SlotState;
   /** The wire type, or null for another seat's face-down wire. */
   wire: WireKey | null;
+  mark?: WireMark | null;
 }
 
 /** A place on the stands: `{stand: 1, slot: 3}`. */
@@ -312,6 +331,22 @@ export interface WireHelper {
   uses: number;
   uses_left: number;
   used: boolean;
+  /** `front` while unused, `back` once used. */
+  side?: 'front' | 'back';
+}
+
+/** The public cut-progress track. */
+export interface WireTrack {
+  numbers: { value: number; total: number; cut: number }[];
+  specials: {
+    wire: WireKey;
+    kind: string;
+    pos: number;
+    total: number;
+    cut: number;
+    revealed: number;
+    ends_game_on_cut: boolean;
+  }[];
 }
 
 export interface WireView {
@@ -330,6 +365,7 @@ export interface WireView {
     communication: boolean;
     setup_marks: boolean;
     helpers: boolean;
+    mark_value?: 'exact' | 'adjacent';
   };
   wires: WireDef[];
   equipment: WireEquipment[];
@@ -342,6 +378,7 @@ export interface WireView {
   marked: boolean[];
   /** Info tokens left in the pool per numbered wire key. */
   tokens_left: Record<WireKey, number>;
+  track?: WireTrack;
   /** The seat that holds each stand. */
   owners: number[];
   stands: WireSlot[][];
@@ -351,7 +388,7 @@ export interface WireView {
 
 /** A legal move of the receiving seat (flat objects, see docs/protocol.md). */
 export type WireMove =
-  | { kind: 'mark'; own: Spot }
+  | { kind: 'mark'; own: Spot; shows?: WireKey }
   | { kind: 'guess'; target: Spot; own: Spot }
   | { kind: 'solo_cut'; wire: WireKey }
   | { kind: 'double_guess'; equipment: string; target: Spot; own: Spot; other: Spot }

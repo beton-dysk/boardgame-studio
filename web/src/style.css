@@ -1,22 +1,4 @@
-:root {
-  --bg: #1d1b22;
-  --panel: #2a2731;
-  --panel-2: #34303d;
-  --text: #f1edf6;
-  --muted: #a9a2b5;
-  --accent: #f2b84b;
-  --ok: #4fbf72;
-  --warn: #e0703a;
-  --bad: #8a8592;
-  --raw: #8b5a2b;
-  --manufactured: #8a8f98;
-  --civilian: #2f6fd6;
-  --commercial: #d9a520;
-  --military: #c8352b;
-  --scientific: #2e9b4f;
-  --guild: #7a4bb5;
-  color-scheme: dark;
-}
+/* Colours, spacing and sizes live in tokens.css. */
 
 * {
   box-sizing: border-box;
@@ -71,10 +53,11 @@ a {
   color: var(--accent);
 }
 
+/* ---- Shell: full width, slim header, optional full-screen table mode ---- */
+
 .page {
-  max-width: 720px;
-  margin: 0 auto;
-  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  width: 100%;
+  padding-bottom: calc(var(--gap-4) + var(--safe-b));
 }
 
 header.top {
@@ -83,21 +66,61 @@ header.top {
   z-index: 5;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  padding-top: calc(8px + env(safe-area-inset-top));
+  gap: var(--gap-3);
+  min-height: var(--header-h);
+  padding: 4px var(--gap-3);
+  padding-top: calc(4px + var(--safe-t));
   background: rgba(29, 27, 34, 0.95);
-  border-bottom: 1px solid #3a3543;
+  border-bottom: 1px solid var(--border);
+}
+
+/* The game tabs live in the header (wire.css styles them as a standalone bar). */
+header.top nav.tabs {
+  flex: 0 1 auto;
+  padding: 0;
+  gap: var(--gap-1);
+}
+
+header.top a.tab {
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  border-radius: var(--radius-s);
+  font-size: 14px;
+}
+
+/* A game screen can opt into a full-screen "table" on wide screens (no page scroll):
+   put `table-mode` on .page and let the game's <main class="table"> fill the rest. */
+@media (min-width: 900px) and (min-height: 560px) {
+  .page.table-mode {
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 0;
+  }
+
+  .page.table-mode > header.top {
+    position: static;
+  }
+
+  .page.table-mode > main.table {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
 }
 
 .brand {
   font-weight: 800;
   text-decoration: none;
   letter-spacing: 0.05em;
+  white-space: nowrap;
 }
 
 header .title {
   flex: 1;
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -131,21 +154,57 @@ header .title {
 }
 
 main {
-  padding: 12px;
+  padding: var(--gap-3);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap-3);
+}
+
+/* Notices and the join form: never a line too long to read. */
+main.card-box,
+main.join {
+  max-width: var(--text-max);
+  margin-inline: auto;
+}
+
+/* Lobby and room lobby: two columns on wide screens. */
+@media (min-width: 900px) {
+  main.home,
+  main.lobby {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--gap-4);
+    padding: var(--gap-4);
+  }
+
+  main.lobby {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* The wire-coop table keeps a readable column until its own redesign lands. */
+main.wire {
+  max-width: var(--text-max);
+  width: 100%;
+  margin-inline: auto;
+}
+
+/* Home header: with the tabs there is no room (or need) for the page title on phones. */
+@media (max-width: 599px) {
+  header.top.with-tabs .title {
+    display: none;
+  }
 }
 
 .card-box,
 section.status,
-section.neighbours .nb,
 section.own,
 section.hand-box,
-section.others {
+aside.side {
   background: var(--panel);
-  border-radius: 14px;
-  padding: 12px;
+  border-radius: var(--radius-l);
+  padding: var(--gap-3);
 }
 
 .card-box h2 {
@@ -260,7 +319,20 @@ ul.seats li {
 
 /* ---- Table ---- */
 
+/* The civ-draft table. Phones: a compact stack (status, neighbours, hand, city,
+   panel). Landscape screens: see "Wide table" at the end of this block. */
+
+main.civ {
+  padding: var(--gap-2);
+  gap: var(--gap-2);
+}
+
 section.status {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px var(--gap-3);
+  padding: 8px 12px;
   border-left: 4px solid #4a4456;
 }
 
@@ -269,7 +341,7 @@ section.status.your-turn {
 }
 
 .phase {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -282,13 +354,13 @@ section.status.your-turn {
 .waiting {
   color: var(--muted);
   font-size: 13px;
-  margin-top: 4px;
+  margin-left: auto;
 }
 
-section.neighbours {
+.nbs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: var(--gap-2);
 }
 
 .nb {
@@ -296,11 +368,34 @@ section.neighbours {
   font-size: 13px;
 }
 
+.nbs .nb,
 section.others .nb {
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: var(--gap-2);
+}
+
+section.others {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+
+section.others .nb {
+  flex: 1 1 160px;
   background: var(--panel-2);
-  border-radius: 10px;
-  padding: 8px;
-  margin-top: 6px;
+}
+
+.nb.acting {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
 }
 
 .nb-head {
@@ -399,30 +494,35 @@ details summary::-webkit-details-marker {
 }
 
 .hand-box h3,
-section.own h3,
-section.others h3 {
-  margin: 0 0 8px;
-  font-size: 15px;
+section.own h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.hand-box h3 .hint {
+  font-weight: 400;
 }
 
 .pass {
   color: var(--muted);
   font-weight: 400;
-  font-size: 12px;
+  font-size: 14px;
 }
 
+/* The hand is one horizontal strip: scrolls on phones, shrinks to fit when wide. */
 .hand {
   display: flex;
-  gap: 10px;
+  gap: var(--gap-2);
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   padding-bottom: 6px;
   -webkit-overflow-scrolling: touch;
+  justify-content: safe center;
 }
 
 .hand-card {
   flex: 0 0 auto;
-  width: min(42vw, 180px);
+  width: min(38vw, 150px);
   padding: 0;
   border: 2px solid transparent;
   background: none;
@@ -442,10 +542,10 @@ section.others h3 {
   top: 6px;
   right: 6px;
   background: var(--accent);
-  color: #241a05;
-  font-size: 11px;
+  color: var(--accent-ink);
+  font-size: 12px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 1px 7px;
   border-radius: 6px;
 }
 
@@ -568,20 +668,20 @@ section.others h3 {
 }
 
 .stage-info {
-  margin: 6px 0;
+  margin: 4px 0;
 }
 
 .own-stats {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin: 8px 0;
+  gap: var(--gap-2);
+  margin: 6px 0;
 }
 
 .stat {
   background: var(--panel-2);
   border-radius: 10px;
-  padding: 8px;
+  padding: 6px 8px;
 }
 
 .stat-label {
@@ -636,8 +736,8 @@ section.others h3 {
 }
 
 .built-group h4 {
-  margin: 10px 0 4px;
-  font-size: 13px;
+  margin: 8px 0 2px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -768,8 +868,275 @@ button.close {
   text-decoration: underline;
 }
 
+/* ---- Side panel (players overview and legend), collapsible ---- */
+
+aside.side {
+  padding: 0;
+  overflow: hidden;
+  font-size: 13px;
+}
+
+.side-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  font-weight: 600;
+}
+
+.side-toggle::after {
+  content: '▸';
+  margin-left: auto;
+  color: var(--muted);
+}
+
+aside.side.open .side-toggle::after {
+  content: '▾';
+}
+
+.side-body {
+  display: none;
+  padding: 0 var(--gap-3) var(--gap-3);
+}
+
+aside.side.open .side-body {
+  display: block;
+}
+
+table.players {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: center;
+}
+
+table.players th,
+table.players td {
+  padding: 4px 3px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+table.players tbody th {
+  text-align: left;
+  font-weight: 500;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+table.players tr.me th {
+  color: var(--accent);
+}
+
+details.help {
+  margin-top: var(--gap-2);
+  color: var(--muted);
+}
+
+details.help ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
 @media (min-width: 600px) {
   .hand-card {
-    width: 160px;
+    width: 150px;
+  }
+}
+
+/* ---- Wide table: landscape tablets and desktops (see WIDE_QUERY in table.ts) ---- */
+
+@media (min-width: 900px) and (min-height: 560px) {
+  main.civ {
+    height: 100%;
+    display: grid;
+    grid-template-columns: var(--nb-w) minmax(0, 1fr) var(--nb-w) var(--side-w);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'status status status side'
+      'left centre right side'
+      'own own own side';
+    padding: var(--gap-2) var(--gap-3) var(--gap-3);
+    gap: var(--gap-2);
+  }
+
+  main.civ {
+    --nb-w: 200px;
+  }
+
+  main.civ.side-closed {
+    --nb-w: 230px;
+    grid-template-columns: var(--nb-w) minmax(0, 1fr) var(--nb-w) 44px;
+  }
+
+  main.civ > section.status {
+    grid-area: status;
+    padding: 6px 14px;
+    font-size: 16px;
+  }
+
+  /* The two neighbours become grid items at the left and right edges. */
+  .nbs {
+    display: contents;
+  }
+
+  .nbs .nb {
+    overflow-y: auto;
+    min-height: 0;
+    font-size: 13px;
+    padding: var(--gap-3);
+  }
+
+  .nb-left {
+    grid-area: left;
+  }
+
+  .nb-right {
+    grid-area: right;
+  }
+
+  .centre {
+    grid-area: centre;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-2);
+    min-width: 0;
+    min-height: 0;
+  }
+
+  section.others {
+    flex: none;
+  }
+
+  section.hand-box {
+    margin-block: auto;
+    background: none;
+    padding: 0;
+    --hand-w: clamp(110px, calc((100dvh - 470px) * 0.55), 200px);
+  }
+
+  .hand {
+    overflow-x: auto;
+    padding: 4px;
+  }
+
+  .hand-card {
+    flex: 0 1 var(--hand-w);
+    width: auto;
+    min-width: 96px;
+  }
+
+  section.scores {
+    margin-block: auto;
+    width: min(100%, 860px);
+    align-self: center;
+  }
+
+  .scores table {
+    font-size: 15px;
+  }
+
+  .scores th,
+  .scores td {
+    padding: 7px 10px;
+  }
+
+  /* Own city: board, stats, then the buildings. */
+  section.own {
+    grid-area: own;
+    display: grid;
+    grid-template-columns: minmax(230px, 26%) minmax(190px, 22%) minmax(0, 1fr);
+    gap: var(--gap-3);
+    align-items: start;
+  }
+
+  .own-board,
+  .own-mid {
+    min-width: 0;
+  }
+
+  .own-board .board {
+    max-width: 100%;
+  }
+
+  section.own .built {
+    max-height: 30dvh;
+    overflow-y: auto;
+    min-width: 0;
+  }
+
+  section.own .built-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px var(--gap-2);
+  }
+
+  section.own .built-group h4 {
+    margin: 4px 0 0;
+    min-width: 92px;
+  }
+
+  aside.side {
+    grid-area: side;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .side-body {
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  main.civ.side-closed .side-body,
+  main.civ.side-closed .side-label {
+    display: none;
+  }
+
+  main.civ.side-closed .side-toggle {
+    justify-content: center;
+    padding: 10px 0;
+  }
+
+  main.civ.side-closed .side-toggle::after {
+    display: none;
+  }
+
+  /* The choice sheet becomes a centred dialog: card on the left, moves on the right. */
+  .sheet-wrap {
+    justify-content: center;
+    align-items: center;
+  }
+
+  .sheet {
+    border-radius: 18px;
+    max-width: 700px;
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    column-gap: 20px;
+    align-content: start;
+    padding: 20px;
+  }
+
+  .sheet-card {
+    grid-column: 1;
+    grid-row: 1 / span 6;
+    width: 100%;
+    margin: 0;
+  }
+
+  .sheet > :not(.sheet-card) {
+    grid-column: 2;
+  }
+
+  .sheet h3,
+  .sheet > .hint {
+    text-align: left;
   }
 }

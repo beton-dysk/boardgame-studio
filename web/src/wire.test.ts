@@ -17,7 +17,6 @@ import {
   ruleNotes,
   setMode,
   soloCutWires,
-  standOrder,
   stepHint,
   tapSpot,
   tokenPool,
@@ -145,12 +144,6 @@ describe('stands', () => {
   it('flags the active seat on all of its stands', () => {
     expect(stands.map((s) => s.active)).toEqual([true, false, false, true]);
     expect(stands.map((s) => s.announced)).toEqual([false, true, false, false]);
-  });
-
-  it('puts my stands first and the others by seat after me', () => {
-    const v = view({ player: 1 });
-    const order = standOrder(buildStands(v, (s) => names[s]), 1, 3).map((s) => s.stand);
-    expect(order).toEqual([1, 2, 0, 3]);
   });
 
   it('lists the token pool by value', () => {

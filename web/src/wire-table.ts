@@ -1,29 +1,31 @@
-// The wire-coop table seen from above: a felt surface with every stand at the
-// seat of its owner (mine at the bottom, large; the others smaller, turned to
-// face the centre), the token pool, the failure counter and the equipment in
-// the middle, and a helper card at every seat. Every wire, token, seat and card
-// has a stable element id (wire-anim.ts) so moves can be animated.
-// The action bar and the log are drawn by wire-ui.ts, outside the table.
+// The wire-coop table: I sit at the bottom with my stand(s), the other players'
+// stands sit on an arc at the top (together at most 60 degrees, each turned a
+// little towards me), the cut-progress track and the failure fuse are in the
+// middle, the shared cards (mission, equipment) lie at the left edge, my helper
+// card at my seat, and the info-token pool is a collapsed tab at the right
+// edge. Every wire has a mark slot in front of it (below it on my stand, above
+// it on the stands across). Every wire, token, seat and card has a stable
+// element id (wire-anim.ts) so moves can be animated.
+// The action bar, the log and the rules are drawn by wire-ui.ts.
 
 import { h } from './dom';
-import type { WireHelper, WireView } from './types';
+import type { WireEquipment, WireHelper, WireView } from './types';
 import {
   buildStands,
   equipmentHint,
   equipmentName,
   equipmentPlan,
-  orientOf,
+  parseWire,
   setMode,
   spotKey,
-  tableZones,
   tapSpot,
   tokenPool,
   usableEquipment,
   wireText,
-  type Place,
   type SlotModel,
   type StandModel,
 } from './wire';
+import { arcOrder, arcPositions, myStands } from './wire-arc';
 import {
   FAILURES_ID,
   POOL_ID,
@@ -35,7 +37,17 @@ import {
   standId,
   wireId,
 } from './wire-anim';
+import {
+  equipmentCardModel,
+  equipmentCardSvg,
+  helperCardModel,
+  helperCardSvg,
+  infoTokenSvg,
+  missionCardModel,
+  missionCardSvg,
+} from './wire-cards';
 import { wireChipSvg, wireSvg, type Orient } from './wire-svg';
+import { buildTrack, fuseSvg, trackSvg } from './wire-track';
 import type { WireTableCtx } from './wire-ui';
 
 /** What gets drawn on one wire: look, taps and the way to say it in words. */
@@ -54,9 +66,46 @@ export interface Picks {
   sel: Set<string>;
 }
 
-// The zoomed stand survives redraws (the table redraws on every state).
-let zoomed: number | null = null;
-let zoomRoom = '';
+/** A card that is shown enlarged. */
+export type CardRef = { kind: 'mission' } | { kind: 'helper'; seat: number } | { kind: 'equipment'; id: string };
+
+/**
+ * Parts of the screen that survive redraws (the table redraws on every state):
+ * the zoomed stand, the open pool tab and side panel, the enlarged card.
+ */
+export const tbl = {
+  zoomed: null as number | null,
+  room: '',
+  poolOpen: false,
+  side: null as 'log' | 'rules' | null,
+  card: null as CardRef | null,
+  /** The mission card lies on its back (rules). */
+  missionBack: false,
+};
+
+const svgSpan = (cls: string, svg: string): HTMLElement => {
+  const el = h(`span.${cls}`);
+  el.innerHTML = svg;
+  return el;
+};
+
+// ---- Wires, mark slots and stands ----
+
+function markSlot(slot: SlotModel): HTMLElement {
+  const m = slot.mark;
+  const el = h(
+    `div.w-mark${m ? '.has' : '.empty'}${m?.fuzzy ? '.fuzzy' : ''}${m?.differs ? '.differs' : ''}${slot.state === 'cut' ? '.after-cut' : ''}`,
+    {
+      id: `mark-${slot.stand}-${slot.slot}`,
+      'data-stand': slot.stand,
+      'data-slot': slot.slot,
+      'data-mark': m ? (m.value ?? m.key) : undefined,
+      title: m ? `Żeton: ${wireText(m.key)}${m.fuzzy ? ' (±1)' : ''}${m.differs ? ' – inny niż Twój kabel' : ''}` : 'Miejsce na żeton',
+    },
+  );
+  if (m) el.innerHTML = infoTokenSvg({ value: m.value, exact: !m.fuzzy, glyph: m.value === null ? parseWire(m.key).label : undefined });
+  return el;
+}
 
 function wireButton(
   slot: SlotModel,
@@ -90,7 +139,7 @@ function wireButton(
   };
   if (slot.wire) attrs['data-wire'] = slot.wire.key;
   const art = h('span.w-art');
-  art.innerHTML = wireSvg({ key: slot.wire?.key ?? null, state: slot.state, mine: slot.mine, peeked: slot.peeked }, orient);
+  art.innerHTML = wireSvg({ key: slot.wire?.key ?? null, state: slot.state, mine: slot.mine, peeked: slot.peeked, inSlot: true }, orient);
   const tappable = marks.target || marks.own;
   if (tappable) {
     attrs.type = 'button';
@@ -99,109 +148,227 @@ function wireButton(
   return h(tappable ? 'button' : 'div', attrs, art, h('span.w-no', String(slot.slot + 1)));
 }
 
-/** A small card-shaped icon for a helper chip. */
-function helperIcon(): HTMLElement {
-  const el = h('span.w-helper-ico');
-  el.innerHTML =
-    '<svg viewBox="0 0 24 32" aria-hidden="true" focusable="false"><rect x="1.5" y="1.5" width="21" height="29" rx="4" fill="#f1ead8" stroke="#8a5a21" stroke-width="2"/>' +
-    '<path d="M12 7 v6 M8 13 h8 v4 a4 4 0 0 1 -8 0 z M12 21 v5" fill="none" stroke="#2b2418" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  return el;
-}
-
-/** A seat's helper: a full card for me, a small chip for the others. */
-function helperCard(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
-  const v = ctx.state.view;
-  const mine = hp.seat === v.player;
-  const who = mine ? 'Ty' : ctx.text.isBot(hp.seat) ? `Bot ${hp.seat + 1}` : ctx.text.name(hp.seat);
-  const attrs = {
-    id: helperId(hp.seat),
-    title: `${who}: ${hp.name} (${hp.used ? 'użyty' : 'gotowy'}) – ${hp.description}`,
-    'data-seat': hp.seat,
-    'data-helper': hp.id,
-    'data-used': hp.used ? '1' : '0',
-  };
-  const cls = `div.w-helper${hp.used ? '.used' : ''}${mine ? '.mine' : ''}`;
-  if (!mine) {
-    return h(cls, attrs, helperIcon(), h('span.w-helper-name', hp.name), h('span.badge.uses', hp.used ? 'użyty' : 'gotowy'));
-  }
+/** The mini helper card in the head of another seat's stand. */
+function miniHelper(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
+  const who = ctx.text.isBot(hp.seat) ? `Bot ${hp.seat + 1}` : ctx.text.name(hp.seat);
   return h(
-    cls,
-    attrs,
-    h('div.w-helper-top', helperIcon(), h('b', hp.name), h('span.badge.uses', hp.used ? 'użyty' : 'gotowy')),
-    h('small.hint', `${who} · podwójny wykrywacz`),
-    h('details.w-helper-desc', h('summary', 'Co potrafi?'), h('p.hint', hp.description)),
+    `span.w-helper.mini${hp.used ? '.used' : ''}`,
+    {
+      id: helperId(hp.seat),
+      title: `${who}: ${hp.name} (${hp.used ? 'użyty' : 'gotowy'})`,
+      'data-seat': hp.seat,
+      'data-helper': hp.id,
+      'data-used': hp.used ? '1' : '0',
+      role: 'button',
+      tabindex: 0,
+      // The card sits in the head of a stand that zooms on a tap: this tap enlarges the card only.
+      onclick: (e: Event) => {
+        e.stopPropagation();
+        openCard({ kind: 'helper', seat: hp.seat }, ctx);
+      },
+    },
+    flip(helperCardSvg(helperCardModel(hp), 'front'), helperCardSvg(helperCardModel(hp), 'back'), hp.used),
   );
 }
 
 function standTray(
   stand: StandModel,
-  place: Place,
+  arc: boolean,
   picks: Picks,
   ctx: WireTableCtx,
   opts: { idPrefix?: string; zoomPanel?: boolean } = {},
 ): HTMLElement {
   const v = ctx.state.view;
   const prefix = opts.idPrefix ?? '';
-  const orient = opts.zoomPanel ? 'up' : orientOf(place);
+  // Seen from my seat the stands across show their other side: terminals towards me.
+  const orient: Orient = opts.zoomPanel || !arc ? 'up' : 'down';
   const helper = v.helpers.find((hp) => hp.seat === stand.seat);
   const showHelper = !stand.mine && stand.index === 1 && helper && !opts.zoomPanel;
+  const zoomable = !stand.mine && !opts.zoomPanel;
   const head = h(
-    `div.w-stand-head${stand.mine || opts.zoomPanel ? '' : '.zoomable'}`,
-    stand.mine || opts.zoomPanel
-      ? {}
-      : {
+    `div.w-stand-head${zoomable ? '.zoomable' : ''}`,
+    zoomable
+      ? {
           role: 'button',
           tabindex: 0,
           title: 'Dotknij, aby powiększyć ten stojak',
           onclick: () => {
-            zoomed = zoomed === stand.stand ? null : stand.stand;
+            tbl.zoomed = tbl.zoomed === stand.stand ? null : stand.stand;
             ctx.setUi(ctx.ui);
           },
-        },
+        }
+      : {},
     h('b', stand.title),
-    stand.active && !v.outcome ? h('span.badge.turn', 'ma ruch') : null,
-    stand.announced && stand.index === 1 ? h('span.badge', 'ujawnił(a) kabel') : null,
-    h('span.w-count', `${stand.uncut} do przecięcia`),
+    stand.active && !v.outcome ? h('span.badge.turn', 'ruch') : null,
+    stand.announced && stand.index === 1 ? h('span.badge.ann', 'ujawnił(a)') : null,
+    h('span.w-count', { title: 'Kable do przecięcia' }, `${stand.uncut}`),
+    showHelper ? miniHelper(helper, ctx) : null,
   );
+  const cells = stand.slots.map((s) => {
+    const k = spotKey(s);
+    const wire = wireButton(
+      s,
+      { target: picks.targets.has(k), own: picks.owns.has(k) && picks.glowOwn, sel: picks.sel.has(k), dim: picks.dim.has(k) },
+      stand.title,
+      orient,
+      prefix,
+      ctx,
+    );
+    const slot = markSlot(s);
+    if (prefix) slot.id = `${prefix}-${slot.id}`;
+    // The mark slot is in front of the wire: below it on my stand, on my side of the table above it across.
+    return h(`div.w-cell${s.slot === 0 ? '.first' : ''}`, orient === 'up' ? [wire, slot] : [slot, wire]);
+  });
   return h(
     `section.w-stand.o-${orient}${stand.mine ? '.mine' : ''}${stand.active ? '.active' : ''}`,
     { id: prefix ? `${prefix}-${standId(stand.stand)}` : standId(stand.stand), 'data-stand': stand.stand, 'data-seat': stand.seat },
     head,
-    showHelper ? helperCard(helper, ctx) : null,
+    h('div.w-wires', cells),
+  );
+}
+
+// ---- Cards ----
+
+function openCard(card: CardRef | null, ctx: WireTableCtx): void {
+  tbl.card = card;
+  ctx.setUi(ctx.ui);
+}
+
+/** A two-sided card: both sides are in the DOM, CSS turns it (transition on `.flipped`, keyframes on `anim-flip`). */
+function flip(frontSvg: string, backSvg: string, flipped: boolean): HTMLElement {
+  return h(`span.w-flip${flipped ? '.flipped' : ''}`, svgSpan('w-face.front', frontSvg), svgSpan('w-face.back', backSvg));
+}
+
+function missionEdge(ctx: WireTableCtx): HTMLElement | null {
+  const m = ctx.mission;
+  if (!m) return null;
+  const model = missionCardModel(m);
+  return h(
+    'div.w-card.w-mission',
+    {
+      id: 'w-mission',
+      'data-mission': m.id,
+      'data-side': tbl.missionBack ? 'back' : 'front',
+      role: 'button',
+      tabindex: 0,
+      title: `Misja ${m.number}: ${m.title}`,
+      onclick: () => openCard({ kind: 'mission' }, ctx),
+    },
+    flip(missionCardSvg(model, 'front'), missionCardSvg(model, 'back'), tbl.missionBack),
+  );
+}
+
+function equipmentCard(eq: WireEquipment, ctx: WireTableCtx, usable: Set<string>, big = false): HTMLElement {
+  const model = equipmentCardModel(eq, equipmentName(eq), equipmentHint(eq));
+  const plan = equipmentPlan(eq.effect);
+  const active = ctx.ui.mode.type === 'equip' && ctx.ui.mode.id === eq.id;
+  const canUse = plan !== 'passive' && usable.has(eq.id);
+  return h(
+    `div.w-eq${model.locked ? '.locked' : '.unlocked'}${eq.uses_left === 0 ? '.spent' : ''}${active ? '.active' : ''}${big ? '.big' : ''}`,
+    {
+      id: big ? `big-${equipmentId(eq.id)}` : equipmentId(eq.id),
+      title: eq.description,
+      'data-equipment': eq.id,
+      'data-locked': model.locked ? '1' : '0',
+      'data-uses-left': eq.uses_left,
+    },
     h(
-      'div.w-wires',
-      stand.slots.map((s) => {
-        const k = spotKey(s);
-        return wireButton(
-          s,
-          {
-            target: picks.targets.has(k),
-            own: picks.owns.has(k) && picks.glowOwn,
-            sel: picks.sel.has(k),
-            dim: picks.dim.has(k),
-          },
-          stand.title,
-          orient,
-          prefix,
-          ctx,
-        );
-      }),
+      'div.w-card',
+      big
+        ? {}
+        : { role: 'button', tabindex: 0, onclick: () => openCard({ kind: 'equipment', id: eq.id }, ctx) },
+      svgSpan('w-face', equipmentCardSvg(model)),
+    ),
+    canUse
+      ? h(
+          'button',
+          { type: 'button', class: 'w-use', onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'equip', id: eq.id })) },
+          active ? 'Anuluj' : 'Użyj',
+        )
+      : null,
+  );
+}
+
+function myHelperCard(hp: WireHelper, ctx: WireTableCtx, big = false): HTMLElement {
+  const model = helperCardModel(hp);
+  return h(
+    `div.w-helper.mine${hp.used ? '.used' : ''}${big ? '.big' : ''}`,
+    {
+      id: big ? `big-${helperId(hp.seat)}` : helperId(hp.seat),
+      title: `${hp.name} (${hp.used ? 'użyty' : 'gotowy'}) – ${hp.description}`,
+      'data-seat': hp.seat,
+      'data-helper': hp.id,
+      'data-used': hp.used ? '1' : '0',
+    },
+    h(
+      'div.w-card',
+      big ? {} : { role: 'button', tabindex: 0, onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx) },
+      flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used),
     ),
   );
 }
 
-function failuresView(v: WireView): HTMLElement {
+/** The enlarged card (tap anywhere to close). */
+function cardOverlay(ctx: WireTableCtx): HTMLElement | null {
+  const c = tbl.card;
+  if (!c) return null;
+  const v = ctx.state.view;
+  const close = () => openCard(null, ctx);
+  let body: HTMLElement | null = null;
+  if (c.kind === 'mission' && ctx.mission) {
+    const model = missionCardModel(ctx.mission);
+    const f = flip(missionCardSvg(model, 'front'), missionCardSvg(model, 'back'), tbl.missionBack);
+    const card = h('div.w-card.w-mission.big', { 'data-mission': ctx.mission.id }, f);
+    card.addEventListener('click', (e) => {
+      e.stopPropagation();
+      tbl.missionBack = !tbl.missionBack;
+      f.classList.toggle('flipped', tbl.missionBack);
+      card.dataset.side = tbl.missionBack ? 'back' : 'front';
+    });
+    card.dataset.side = tbl.missionBack ? 'back' : 'front';
+    body = h(
+      'div.w-big-wrap',
+      card,
+      h('button', { type: 'button', class: 'w-rules-btn', onclick: (e: Event) => (e.stopPropagation(), (tbl.side = 'rules'), openCard(null, ctx)) }, 'Pełne zasady'),
+    );
+  } else if (c.kind === 'helper') {
+    const hp = v.helpers.find((x) => x.seat === c.seat);
+    if (hp) {
+      const model = helperCardModel(hp);
+      body = h('div.w-big-wrap', h(`div.w-helper${hp.used ? '.used' : ''}.big`, { 'data-used': hp.used ? '1' : '0' }, h('div.w-card', flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used))));
+    }
+  } else if (c.kind === 'equipment') {
+    const eq = v.equipment.find((x) => x.id === c.id);
+    if (eq) {
+      const usable = v.active === v.player && !v.outcome ? usableEquipment(ctx.state.legal) : new Set<string>();
+      body = h('div.w-big-wrap', equipmentCard(eq, ctx, usable, true));
+    }
+  }
+  if (!body) return null;
   return h(
-    'div.w-failures',
-    { id: FAILURES_ID, title: `Porażki: ${v.failures} z ${v.failure_limit}`, 'data-failures': v.failures },
-    h('span.stat-label', 'Porażki'),
-    h(
-      'span.w-pips',
-      Array.from({ length: v.failure_limit }, (_, i) => h(`span.w-pip${i < v.failures ? '.on' : ''}`)),
-    ),
-    h('b.w-fail-count', `${v.failures}/${v.failure_limit}`),
+    'div.w-overlay.card',
+    { onclick: close },
+    body,
+    h('button', { type: 'button', class: 'w-close', onclick: close, 'aria-label': 'Zamknij' }, '×'),
   );
 }
+
+// ---- The middle: track and fuse ----
+
+function centre(ctx: WireTableCtx): HTMLElement {
+  const v = ctx.state.view;
+  return h(
+    `div.w-centre${v.marking && !v.outcome ? '.marking' : ''}`,
+    h('div.w-track', { id: 'w-track', title: 'Postęp cięcia' }, svgSpan('w-track-svg', trackSvg(buildTrack(v)))),
+    h(
+      'div.w-failures',
+      { id: FAILURES_ID, title: `Porażki: ${v.failures} z ${v.failure_limit}`, 'data-failures': v.failures, 'data-limit': v.failure_limit },
+      svgSpan('w-fuse', fuseSvg(v.failures, v.failure_limit)),
+    ),
+  );
+}
+
+// ---- The token pool: a tab at the edge ----
 
 function wireChip(key: string): HTMLElement {
   const el = h('span.w-chip', { 'data-wire': key });
@@ -209,124 +376,126 @@ function wireChip(key: string): HTMLElement {
   return el;
 }
 
-/** The token pool: how many info tokens of each value are left; an empty value is struck out. */
-function poolView(v: WireView): HTMLElement {
+function poolTab(ctx: WireTableCtx): HTMLElement | null {
+  const v = ctx.state.view;
+  const pool = tokenPool(v);
+  if (!pool.length) return null;
+  const left = pool.reduce((s, p) => s + p.left, 0);
+  const toggle = () => {
+    tbl.poolOpen = !tbl.poolOpen;
+    ctx.setUi(ctx.ui);
+  };
   return h(
-    'div.w-pool',
-    { id: POOL_ID },
-    tokenPool(v).map((p) =>
-      h(
-        `div.w-pool-item${p.left === 0 ? '.empty' : ''}`,
-        {
-          id: poolItemId(p.key),
-          'data-wire': p.key,
-          'data-left': p.left,
-          title: p.left === 0 ? `Wartość ${p.value}: żetonów brak` : `Żetony wartości ${p.value}: zostało ${p.left} z ${p.total}`,
-        },
-        wireChip(p.key),
+    `div.w-pool-wrap${tbl.poolOpen ? '.open' : ''}`,
+    h(
+      'button',
+      { type: 'button', class: 'w-pool-tab', 'aria-expanded': tbl.poolOpen, title: 'Pula żetonów', onclick: toggle },
+      h('span.w-pool-ico'),
+      h('span.w-pool-label', 'Żetony'),
+      h('b.w-pool-left', String(left)),
+    ),
+    h(
+      'div.w-pool',
+      { id: POOL_ID, 'data-open': tbl.poolOpen ? '1' : '0' },
+      pool.map((p) =>
         h(
-          'span.w-pool-dots',
-          Array.from({ length: p.total }, (_, i) => h(`span.w-dot${i < p.left ? '.on' : ''}`, { id: poolTokenId(p.key, i) })),
+          `div.w-pool-item${p.left === 0 ? '.empty' : ''}`,
+          {
+            id: poolItemId(p.key),
+            'data-wire': p.key,
+            'data-left': p.left,
+            title: p.left === 0 ? `Wartość ${p.value}: żetonów brak` : `Żetony wartości ${p.value}: zostało ${p.left} z ${p.total}`,
+          },
+          wireChip(p.key),
+          h(
+            'span.w-pool-dots',
+            Array.from({ length: p.total }, (_, i) => h(`span.w-dot${i < p.left ? '.on' : ''}`, { id: poolTokenId(p.key, i) })),
+          ),
         ),
-        p.left === 0 ? h('span.w-pool-none', 'brak') : null,
       ),
     ),
   );
 }
 
-function equipmentCards(ctx: WireTableCtx): HTMLElement | null {
-  const v = ctx.state.view;
-  if (!v.equipment.length) return null;
-  const usable = v.active === v.player && !v.outcome ? usableEquipment(ctx.state.legal) : new Set<string>();
-  return h(
-    'div.w-equip',
-    h('span.stat-label', 'Wyposażenie'),
-    v.equipment.map((eq) => {
-      const plan = equipmentPlan(eq.effect);
-      const active = ctx.ui.mode.type === 'equip' && ctx.ui.mode.id === eq.id;
-      return h(
-        `div.w-eq${eq.uses_left === 0 ? '.spent' : ''}${active ? '.active' : ''}`,
-        { id: equipmentId(eq.id), title: eq.description, 'data-equipment': eq.id },
-        h('b', equipmentName(eq)),
-        h('span.badge.uses', `${eq.uses_left}/${eq.uses}`),
-        h('small.hint', equipmentHint(eq)),
-        plan !== 'passive' && usable.has(eq.id)
-          ? h(
-              'button',
-              { type: 'button', class: 'w-use', onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'equip', id: eq.id })) },
-              active ? 'Anuluj' : 'Użyj',
-            )
-          : null,
-      );
-    }),
-  );
-}
-
-/** The middle of the table: failures, the token pool and the equipment. */
-function centre(ctx: WireTableCtx): HTMLElement {
-  const v = ctx.state.view;
-  const hasPool = Object.keys(v.tokens_left).length > 0;
-  return h(
-    `div.w-centre${v.marking && !v.outcome ? '.marking' : ''}`,
-    failuresView(v),
-    hasPool ? h('div.w-pool-box', h('span.stat-label', 'Pula żetonów (po 2 na wartość)'), poolView(v)) : null,
-    equipmentCards(ctx),
-  );
-}
+// ---- The table ----
 
 /**
- * The table and, when a stand is zoomed, a large copy of that stand below it.
+ * The table (a stage with the arc, the middle, my seat, the edge cards and the
+ * pool) plus the overlays: a zoomed stand or an enlarged card.
  * `picks` says which wires glow and which are selected.
  */
-export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement[] {
-  const v = ctx.state.view;
-  if (zoomRoom !== ctx.room) {
-    zoomRoom = ctx.room;
-    zoomed = null;
+export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
+  const v: WireView = ctx.state.view;
+  if (tbl.room !== ctx.room) {
+    tbl.room = ctx.room;
+    tbl.zoomed = null;
+    tbl.card = null;
+    tbl.poolOpen = false;
   }
   const seats = v.announced.length;
   const stands = buildStands(v, ctx.text.name);
-  const zones = tableZones(stands, seats, v.player);
-  const zone = (place: Place): HTMLElement | null => {
-    const list = zones[place];
-    if (!list.length) return null;
-    const seatIds = [...new Set(list.map((s) => s.seat))];
-    const mine = seatIds.includes(v.player);
-    const active = !v.outcome && list.some((s) => s.active);
-    const body: (HTMLElement | null)[] = list.map((s) => standTray(s, place, picks, ctx));
-    // My own helper card sits in front of my stands.
-    if (mine) {
-      const hp = v.helpers.find((x) => x.seat === v.player);
-      if (hp) body.push(helperCard(hp, ctx));
-    }
-    return h(
-      `div.w-zone.z-${place}${mine ? '.mine' : ''}${active ? '.active' : ''}`,
-      { id: seatIds.length === 1 ? seatId(seatIds[0]) : `seats-${place}`, 'data-place': place, 'data-seats': seatIds.join(' ') },
-      body,
-    );
+  const others = arcOrder(stands, v.player, seats);
+  const mine = myStands(stands, v.player);
+  const pos = arcPositions(others.length);
+  const standAt = (s: StandModel, i: number): HTMLElement => {
+    const el = standTray(s, true, picks, ctx);
+    el.style.setProperty('--rot', `${pos[i].rotate}deg`);
+    el.style.setProperty('--drop', String(pos[i].drop));
+    el.style.setProperty('--slots', String(s.slots.length));
+    el.dataset.angle = String(pos[i].angle);
+    return el;
   };
-  const sides = zones.left.length > 0 || zones.right.length > 0;
-  const table = h(
-    `div.w-table${sides ? '.has-sides' : ''}`,
-    { id: 'w-table' },
-    zone('top'),
-    zone('left'),
-    centre(ctx),
-    zone('right'),
-    zone('bottom'),
-  );
-  const out: HTMLElement[] = [table];
-  const big = zoomed === null ? undefined : stands.find((s) => s.stand === zoomed);
-  if (big) {
-    out.push(
+  // The stands of one seat stay in one group (a seat holding two lies side by side).
+  const groups: { seat: number; list: { s: StandModel; i: number }[] }[] = [];
+  others.forEach((s, i) => {
+    const last = groups[groups.length - 1];
+    if (last && last.seat === s.seat) last.list.push({ s, i });
+    else groups.push({ seat: s.seat, list: [{ s, i }] });
+  });
+  const arc = h(
+    'div.w-arc',
+    { 'data-stands': others.length },
+    groups.map((g) =>
       h(
-        'section.w-zoom',
-        h('div.w-zoom-head', h('b', 'Powiększenie'), h('button', { type: 'button', onclick: () => ((zoomed = null), ctx.setUi(ctx.ui)) }, 'Zamknij')),
-        standTray(big, 'bottom', picks, ctx, { idPrefix: 'z', zoomPanel: true }),
+        `div.w-zone.z-top${!v.outcome && g.list.some((x) => x.s.active) ? '.active' : ''}`,
+        { id: seatId(g.seat), 'data-place': 'top', 'data-seats': g.seat, style: { flex: `${g.list.reduce((n, x) => n + x.s.slots.length, 0)} 1 0` } },
+        g.list.map((x) => standAt(x.s, x.i)),
+      ),
+    ),
+  );
+
+  const usable = v.active === v.player && !v.outcome ? usableEquipment(ctx.state.legal) : new Set<string>();
+  const myHelper = v.helpers.find((x) => x.seat === v.player);
+  const bottom = h(
+    `div.w-zone.z-bottom.mine${!v.outcome && v.active === v.player ? '.active' : ''}`,
+    { id: seatId(v.player), 'data-place': 'bottom', 'data-seats': v.player },
+    h('div.w-mine-stands', mine.map((s) => standTray(s, false, picks, ctx))),
+    myHelper ? myHelperCard(myHelper, ctx) : null,
+  );
+  const edge = h('div.w-edge', missionEdge(ctx), v.equipment.map((eq) => equipmentCard(eq, ctx, usable)));
+
+  const stage = h(
+    'div.w-stage',
+    { id: 'w-table' },
+    edge,
+    arc,
+    centre(ctx),
+    bottom,
+    poolTab(ctx),
+  );
+  const big = tbl.zoomed === null ? undefined : stands.find((s) => s.stand === tbl.zoomed);
+  if (big) {
+    stage.append(
+      h(
+        'section.w-overlay.w-zoom',
+        h('div.w-zoom-head', h('b', 'Powiększenie'), h('button', { type: 'button', onclick: () => ((tbl.zoomed = null), ctx.setUi(ctx.ui)) }, 'Zamknij')),
+        standTray(big, false, picks, ctx, { idPrefix: 'z', zoomPanel: true }),
       ),
     );
   } else {
-    zoomed = null;
+    tbl.zoomed = null;
   }
-  return out;
+  const cardView = cardOverlay(ctx);
+  if (cardView) stage.append(cardView);
+  return stage;
 }
