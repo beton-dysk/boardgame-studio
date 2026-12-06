@@ -30,10 +30,6 @@ a.tab.active {
 
 /* ---- Lobby ---- */
 
-.mission-desc {
-  margin: -4px 0 8px;
-}
-
 .equip-opt {
   display: flex;
   gap: 10px;
@@ -52,6 +48,111 @@ a.tab.active {
   margin: 4px 0;
 }
 
+/* ---- Mission card: a paper card with a front (setup) and a back (full rules) ---- */
+
+.mc-wrap {
+  margin: 4px 0 12px;
+}
+
+.mission-card {
+  position: relative;
+  background: #f1ead8;
+  color: #2b2418;
+  border: 2px solid #b9ab86;
+  border-radius: 14px;
+  padding: 14px 16px 16px;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  text-align: left;
+  transform-origin: center;
+}
+
+.mission-card.turn {
+  animation: mc-turn 0.32s ease-out;
+}
+
+@keyframes mc-turn {
+  from {
+    transform: perspective(900px) rotateY(88deg);
+  }
+  to {
+    transform: perspective(900px) rotateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mission-card.turn {
+    animation: none;
+  }
+}
+
+.mission-card .mc-face.back,
+.mission-card.flipped .mc-face.front {
+  display: none;
+}
+
+.mission-card.flipped .mc-face.back {
+  display: block;
+}
+
+.mc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7a6a43;
+  border-bottom: 1px solid #cfc29d;
+  padding-bottom: 6px;
+}
+
+.mc-no {
+  font-weight: 800;
+}
+
+.mission-card h3.mc-title {
+  margin: 8px 0 6px;
+  font-size: 22px;
+  line-height: 1.15;
+  color: #1f1a10;
+}
+
+.mission-card h4 {
+  margin: 12px 0 3px;
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  color: #8a5a21;
+}
+
+.mission-card p {
+  margin: 0 0 5px;
+  font-size: 14px;
+  line-height: 1.42;
+}
+
+.mission-card .mc-bullet {
+  padding-left: 14px;
+  text-indent: -14px;
+}
+
+.mission-card .mc-dot {
+  color: #8a5a21;
+}
+
+.mc-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.mc-turn {
+  padding: 8px 12px;
+}
+
 /* ---- Table ---- */
 
 main.wire section {
@@ -65,6 +166,13 @@ main.wire h3 {
   font-size: 15px;
 }
 
+.w-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
 section.w-status {
   display: flex;
   justify-content: space-between;
@@ -75,30 +183,6 @@ section.w-status {
 
 section.w-status.your-turn {
   border-left-color: var(--accent);
-}
-
-.w-failures {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-}
-
-.w-pips {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.w-pip {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid #6a6376;
-}
-
-.w-pip.on {
-  background: var(--warn);
-  border-color: var(--warn);
 }
 
 main.wire section.w-end {
@@ -123,72 +207,424 @@ section.w-end button {
   margin-top: 8px;
 }
 
-.w-eq-list {
+/* ---- Setup marks ---- */
+
+main.wire section.w-marks {
+  border: 2px solid var(--accent);
+}
+
+.w-marks p {
+  margin: 0;
+}
+
+/* ---- The table seen from above ---- */
+
+.w-table {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'top top top'
+    'left centre right'
+    'bottom bottom bottom';
+  align-items: start;
+  gap: 8px 6px;
+  padding: 8px 6px 10px;
+  background: radial-gradient(ellipse at 50% 45%, #2f6049 0%, #234a38 62%, #1b3a2c 100%);
+  border: 6px solid #5a4029;
+  border-radius: 24px;
+  box-shadow:
+    inset 0 0 36px rgba(0, 0, 0, 0.5),
+    0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.w-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 16px;
+  padding: 3px;
+  transition:
+    box-shadow 0.25s ease,
+    background 0.25s ease;
+}
+
+.w-zone.z-top {
+  grid-area: top;
+  justify-self: stretch;
+}
+
+.w-zone.z-left {
+  grid-area: left;
+  align-self: center;
+}
+
+.w-zone.z-right {
+  grid-area: right;
+  align-self: center;
+}
+
+.w-zone.z-bottom {
+  grid-area: bottom;
+  align-items: stretch;
+}
+
+/* The seat whose turn it is. */
+.w-zone.active {
+  background: rgba(242, 184, 75, 0.1);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 18px rgba(242, 184, 75, 0.35);
+}
+
+.w-centre {
+  grid-area: centre;
+  align-self: center;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
+  padding: 8px 4px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+}
+
+.w-centre.marking {
+  border: 2px solid var(--accent);
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.w-centre .stat-label {
+  font-size: 11px;
+  color: #cfe3d6;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.w-failures {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.w-pips {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.w-pip {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid #9db8a8;
+  transition:
+    background 0.3s ease,
+    border-color 0.3s ease;
+}
+
+.w-pip.on {
+  background: var(--warn);
+  border-color: var(--warn);
+}
+
+.w-fail-count {
+  font-size: 17px;
+}
+
+.w-pool-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.w-pool {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 4px;
+}
+
+.w-pool-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 4px 1px 3px;
+}
+
+/* A value with no token left: struck out, so nobody counts on a mark of it. */
+.w-pool-item.empty {
+  border: 1px dashed #d8624f;
+  background: rgba(120, 30, 20, 0.28);
+}
+
+.w-pool-item.empty .w-chip {
+  opacity: 0.45;
+  filter: grayscale(0.7);
+}
+
+.w-pool-item.empty::after {
+  content: '';
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  top: 28%;
+  border-top: 2px solid #ff8f7a;
+  transform: rotate(-24deg);
+  pointer-events: none;
+}
+
+.w-pool-none {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #ff8f7a;
+  line-height: 1;
+}
+
+.w-chip {
+  display: inline-flex;
+  width: 32px;
+}
+
+.w-chip-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.w-pool-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.w-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #8a7a52;
+  transition:
+    background 0.3s ease,
+    transform 0.3s ease;
+}
+
+.w-dot.on {
+  background: var(--accent);
+  border-color: #a8741a;
+}
+
+/* ---- Helpers (cards at the seats) and equipment (in the middle) ---- */
+
+.w-helper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  background: #f1ead8;
+  color: #2b2418;
+  border: 2px solid #b9ab86;
+  border-radius: 8px;
+  padding: 3px 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.w-helper-ico {
+  flex: none;
+  display: inline-flex;
+  width: 14px;
+}
+
+.w-helper-ico svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.w-helper-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.w-helper .badge {
+  background: #5f7f4a;
+  color: #fff;
+  font-size: 10px;
+}
+
+.w-helper.used {
+  opacity: 0.6;
+  filter: grayscale(0.6);
+}
+
+.w-helper.used .badge {
+  background: #8a8592;
+}
+
+/* My own helper: a full card in front of my stands. */
+.w-helper.mine {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 8px 10px;
+  font-size: 13px;
+  border-color: var(--accent);
+}
+
+.w-helper.mine .w-helper-ico {
+  width: 16px;
+}
+
+.w-helper-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.w-helper-top .badge {
+  margin-left: auto;
+}
+
+.w-helper.mine .hint {
+  color: #6b5d3b;
+}
+
+.w-helper-desc summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: #8a5a21;
+  font-weight: 600;
+}
+
+.w-helper-desc p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #2b2418;
+}
+
+.w-equip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .w-eq {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 2px 8px;
+  gap: 2px 6px;
   align-items: center;
-  background: var(--panel-2);
-  border-radius: 10px;
-  padding: 8px 10px;
-  border: 2px solid transparent;
+  background: #f1ead8;
+  color: #2b2418;
+  border: 2px solid #b9ab86;
+  border-radius: 8px;
+  padding: 5px 7px;
+  font-size: 12px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition:
+    border-color 0.2s ease,
+    opacity 0.2s ease;
+}
+
+.w-eq .hint {
+  color: #6b5d3b;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.w-eq .badge {
+  background: #5f7f4a;
+  color: #fff;
 }
 
 .w-eq small {
-  grid-column: 1 / 2;
+  grid-column: 1 / 3;
 }
 
 .w-eq button {
-  grid-column: 2 / 3;
-  grid-row: 1 / 3;
+  grid-column: 1 / 3;
+  padding: 6px 8px;
+  color: var(--text);
 }
 
 .w-eq.active {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .w-eq.spent {
   opacity: 0.5;
 }
 
-.w-rows {
+/* ---- Stands (trays) ---- */
+
+main.wire section.w-stand {
+  background: rgba(0, 0, 0, 0.26);
+  padding: 5px 4px 4px;
+  border: 2px solid transparent;
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  min-width: 0;
+  transition:
+    border-color 0.25s ease,
+    box-shadow 0.25s ease;
 }
 
-main.wire section.w-row {
-  background: var(--panel-2);
-  padding: 10px;
-  border: 2px solid transparent;
+main.wire section.w-stand.mine {
+  background: rgba(255, 255, 255, 0.1);
 }
 
-main.wire section.w-row.mine {
-  background: #2f2b3a;
-}
-
-main.wire section.w-row.active {
+main.wire section.w-stand.active {
   border-color: var(--accent);
 }
 
-.w-row-head {
+.z-bottom .w-stand {
+  width: 100%;
+}
+
+.w-stand-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 4px 6px;
+  margin: 0 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.w-stand-head.zoomable {
+  cursor: zoom-in;
+}
+
+.w-stand-head b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .w-count {
   margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
+  color: #cfe3d6;
+  font-size: 11px;
 }
 
 .badge.turn {
@@ -196,114 +632,345 @@ main.wire section.w-row.active {
   color: #241a05;
 }
 
-.w-tiles {
+.w-wires {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-/* A wire: a numbered tile. The colour comes from the value, the number is always there. */
-.w-tile {
-  --hue: 210;
-  position: relative;
-  width: 38px;
-  height: 52px;
-  padding: 0;
-  border-radius: 8px;
-  border: 2px solid transparent;
-  display: inline-flex;
-  align-items: center;
+  gap: 3px;
   justify-content: center;
-  color: #fff;
-  background: hsl(var(--hue) 55% 36%);
-  font-weight: 800;
-  font-size: 18px;
-  line-height: 1;
+  padding: 3px 1px 1px;
 }
 
-.w-tile .w-face {
+/* A wire: drawn as SVG (wire-svg.ts). It is a button only when it can be tapped. */
+.w-wire {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 14px;
+  padding: 2px 0 0;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  color: #cfe3d6;
+  font: inherit;
+  line-height: 1;
+  transition:
+    transform 0.15s ease,
+    opacity 0.2s ease,
+    box-shadow 0.2s ease,
+    background 0.2s ease,
+    border-color 0.2s ease;
 }
 
-.w-tile small {
+.w-art {
+  display: block;
+  width: 100%;
+}
+
+.w-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.w-no {
+  margin-top: 2px;
   font-size: 9px;
-  font-weight: 600;
-  opacity: 0.85;
+  opacity: 0.75;
 }
 
-.w-tile.k-hazard {
-  background: #7d1f1f;
-  border-color: #e0703a;
+.w-wire.cut .w-svg {
+  opacity: 0.8;
 }
 
-.w-tile.k-neutral {
-  background: #565263;
+/* My stands are large, the ones across and at the sides smaller. */
+.z-bottom .w-wire {
+  max-width: 38px;
 }
 
-.w-tile.down {
-  background: repeating-linear-gradient(135deg, #3d3848 0 6px, #2e2a38 6px 12px);
-  border-color: #514b5c;
+.z-top .w-wire {
+  max-width: 23px;
+  min-width: 12px;
+  padding-top: 1px;
 }
 
-.w-tile.cut {
-  opacity: 0.45;
-  filter: saturate(0.5);
+.z-top .w-stand-head {
+  font-size: 12px;
 }
 
-.w-tile.cut::after {
-  content: '✂';
-  position: absolute;
-  right: -2px;
-  top: -6px;
-  font-size: 14px;
-  color: var(--text);
+/* A stand at the side lies on its side: the wires run across, top to bottom. */
+.z-left .w-wires,
+.z-right .w-wires {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
 }
 
-/* An info token: the wire is known to everybody. */
-.w-tile.marked {
-  border-color: var(--accent);
-  border-style: dashed;
+.z-left .w-wire,
+.z-right .w-wire {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 2px;
+  border-width: 1px;
+  border-radius: 6px;
 }
 
-.w-tile.marked::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: -4px;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--panel-2);
+.z-right .w-wire {
+  flex-direction: row-reverse;
 }
 
-/* A wire only I have seen (a peek). */
-.w-tile.peeked {
-  border-color: #6fb7ff;
+.z-left .w-art,
+.z-right .w-art {
+  width: 40px;
+  flex: none;
+}
+
+.z-left .w-no,
+.z-right .w-no {
+  margin: 0;
+  width: 9px;
+  text-align: center;
+  font-size: 8px;
+}
+
+.z-left .w-stand-head,
+.z-right .w-stand-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  font-size: 11px;
+  text-align: center;
+}
+
+.z-left .w-stand-head b,
+.z-right .w-stand-head b {
+  max-width: 62px;
+}
+
+.z-left .w-count,
+.z-right .w-count {
+  display: none;
+}
+
+.z-left .w-stand-head .badge,
+.z-right .w-stand-head .badge {
+  font-size: 9px;
+  padding: 1px 4px;
+}
+
+/* At the sides a helper is only a small card icon (the name is in its title). */
+.z-left .w-helper,
+.z-right .w-helper {
+  justify-content: center;
+  padding: 2px 3px;
+}
+
+.z-left .w-helper-name,
+.z-right .w-helper-name,
+.z-left .w-helper .badge,
+.z-right .w-helper .badge {
+  display: none;
+}
+
+/* A wire only I have seen (a peek) is drawn face up with an eye on it. */
+.w-wire.peeked {
+  border-color: #3b6a96;
   border-style: dotted;
 }
 
-.w-tile.peeked::after {
-  content: '👁';
-  position: absolute;
-  right: -3px;
-  top: -7px;
-  font-size: 11px;
-}
-
-button.w-tile.pick {
+/* Another seat's wire I may point at. */
+button.w-wire.pick {
   cursor: pointer;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(242, 184, 75, 0.35);
+  background: rgba(242, 184, 75, 0.16);
+  box-shadow: 0 0 0 2px rgba(242, 184, 75, 0.3);
 }
 
-.w-tile.sel {
+/* My own wire I may name. */
+button.w-wire.pick-own {
+  cursor: pointer;
+  border-color: var(--ok);
+  background: rgba(79, 191, 114, 0.18);
+  box-shadow: 0 0 0 2px rgba(79, 191, 114, 0.3);
+}
+
+.w-wire.sel {
   outline: 3px solid #fff;
   outline-offset: 1px;
+  transform: translateY(-3px);
 }
+
+.z-left .w-wire.sel {
+  transform: translateX(3px);
+}
+
+.z-right .w-wire.sel {
+  transform: translateX(-3px);
+}
+
+.w-wire.dim {
+  opacity: 0.32;
+  filter: grayscale(0.5);
+}
+
+/* A zoomed copy of one stand, below the table. */
+main.wire section.w-zoom {
+  border: 2px solid var(--accent);
+}
+
+.w-zoom-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.w-zoom .w-wire {
+  max-width: 44px;
+}
+
+/* ---- Animations (classes are set by wire-anim.ts on a freshly drawn table) ---- */
+
+/* A wire was cut: a white flash, then the two halves settle. */
+.w-wire.anim-cut .w-art {
+  animation: w-cut 0.9s ease-out;
+}
+
+@keyframes w-cut {
+  0% {
+    filter: brightness(2.6) drop-shadow(0 0 8px #fff);
+    transform: scale(1.18);
+  }
+  45% {
+    filter: brightness(1.4) drop-shadow(0 0 4px #fff);
+    transform: scale(0.94);
+  }
+  100% {
+    filter: none;
+    transform: scale(1);
+  }
+}
+
+/* A token was put on a wire. */
+.w-wire.anim-mark .w-art {
+  animation: w-pop 0.7s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+@keyframes w-pop {
+  0% {
+    transform: translateY(-14px) scale(1.25);
+    filter: drop-shadow(0 6px 4px rgba(0, 0, 0, 0.5));
+  }
+  100% {
+    transform: none;
+    filter: none;
+  }
+}
+
+/* The wires that were pointed at and the own wire that was named. */
+.w-wire.anim-point {
+  animation: w-point 1.9s ease-out 1;
+}
+
+.w-wire.anim-own {
+  animation: w-own 1.9s ease-out 1;
+}
+
+@keyframes w-point {
+  0%,
+  35% {
+    box-shadow: 0 0 0 4px rgba(242, 184, 75, 0.95);
+    background: rgba(242, 184, 75, 0.3);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(242, 184, 75, 0);
+    background: transparent;
+  }
+}
+
+@keyframes w-own {
+  0%,
+  35% {
+    box-shadow: 0 0 0 4px rgba(79, 191, 114, 0.95);
+    background: rgba(79, 191, 114, 0.3);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(79, 191, 114, 0);
+    background: transparent;
+  }
+}
+
+/* A token left the pool. */
+.w-dot.anim-token {
+  animation: w-token 1s ease-out;
+}
+
+@keyframes w-token {
+  0% {
+    background: var(--accent);
+    transform: scale(2.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.w-failures.anim-fail {
+  animation: w-shake 0.6s ease-out;
+}
+
+@keyframes w-shake {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: translateX(-5px);
+    background: rgba(224, 112, 58, 0.45);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
+
+.w-helper.anim-card,
+.w-eq.anim-card {
+  animation: w-card 1.2s ease-out;
+}
+
+@keyframes w-card {
+  0% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 4px var(--accent);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w-wire.anim-cut .w-art,
+  .w-wire.anim-mark .w-art,
+  .w-wire.anim-point,
+  .w-wire.anim-own,
+  .w-dot.anim-token,
+  .w-failures.anim-fail,
+  .w-helper.anim-card,
+  .w-eq.anim-card {
+    animation: none;
+  }
+}
+
+/* ---- The action bar ---- */
 
 main.wire section.w-action {
   position: sticky;
@@ -329,6 +996,11 @@ main.wire section.w-action.idle {
   margin: 0;
 }
 
+.w-picked {
+  font-size: 13px;
+  color: var(--accent);
+}
+
 .w-values {
   display: flex;
   flex-wrap: wrap;
@@ -341,8 +1013,17 @@ main.wire section.w-action.idle {
   gap: 4px;
 }
 
-.w-val.dim {
-  opacity: 0.4;
+.w-solo-cut {
+  width: 52px;
+  padding: 4px;
+}
+
+.w-solo-cut .w-chip-svg {
+  display: block;
+}
+
+.w-detector {
+  border-color: var(--accent);
 }
 
 .w-action button.primary {
@@ -372,6 +1053,10 @@ main.wire section.w-action.idle {
   color: #ff8f7a;
 }
 
+.w-log-list li.ev-mark {
+  color: var(--accent);
+}
+
 .w-rules ul {
   margin: 6px 0 0;
   padding-left: 18px;
@@ -380,8 +1065,14 @@ main.wire section.w-action.idle {
 
 .w-rules summary {
   cursor: pointer;
-  margin: 0;
+  margin: 0 0 8px;
   font-size: 14px;
   font-weight: 600;
+  color: var(--muted);
+}
+
+.w-rules-sub {
+  margin: 12px 0 0;
+  font-size: 13px;
   color: var(--muted);
 }
