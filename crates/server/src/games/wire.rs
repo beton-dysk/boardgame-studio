@@ -499,14 +499,23 @@ impl WireMatch {
             .helper_of
             .iter()
             .zip(&view.helper_used)
-            .map(|(&card, &used)| {
+            .enumerate()
+            .map(|(seat, (&card, &used))| {
                 let h = &view.helpers[card];
                 json!({
-                    "id": h.id, "name": h.name, "description": h.description,
-                    "effect": h.effect, "used": used,
+                    "seat": seat, "id": h.id, "name": h.name, "description": h.description,
+                    "effect": h.effect, "uses": 1, "uses_left": u32::from(!used),
+                    "used": used,
                 })
             })
             .collect();
+        // Who has made a setup mark already (the log is complete in a view).
+        let mut marked = vec![false; view.players];
+        for e in &view.log {
+            if let Event::Mark { actor, .. } = e {
+                marked[*actor] = true;
+            }
+        }
         let tokens_left: serde_json::Map<String, Value> = view
             .wires
             .iter()
@@ -539,6 +548,7 @@ impl WireMatch {
                 "helpers": helpers,
                 "announced": view.announced,
                 "marking": view.marking,
+                "marked": marked,
                 "tokens_left": tokens_left,
                 "owners": view.owners,
                 "stands": stands,

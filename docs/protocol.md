@@ -251,6 +251,85 @@ Each legal move is a flat object with a `kind` and a `card` id, plus `coins`: th
 
 The server lists only the cheapest payment combinations: no listed option pays at least as much to both neighbours as another one. Each option is one move, so a card with two ways to trade appears twice.
 
+#### Examples
+
+**The setup marks.** The first `state` of a game with `setup_marks` (3 players, seat 0 receiving; the stands are shortened). The captain marks first (`active` 0, `marked` all `false`); `legal` holds one `mark` per own face-down numbered wire whose value still has a token. Special wires (hazard, neutral) are never offered.
+
+```json
+{
+  "type": "state", "step": 0,
+  "view": {
+    "player": 0, "mission": "example-basic", "turn": 0, "active": 0, "outcome": null,
+    "failures": 0, "failure_limit": 3,
+    "marking": true, "marked": [false, false, false],
+    "tokens_left": {"number:1": 2, "number:2": 2, "number:3": 2},
+    "owners": [0, 1, 2, 0],
+    "stands": [
+      [{"state": "hidden", "wire": "number:2"}, {"state": "hidden", "wire": "number:7"}],
+      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}],
+      [{"state": "hidden", "wire": null}, {"state": "hidden", "wire": null}],
+      [{"state": "hidden", "wire": "number:3"}, {"state": "hidden", "wire": "number:9"}]
+    ],
+    "log": [], "log_len": 0
+  },
+  "legal": [
+    {"kind": "mark", "own": {"stand": 0, "slot": 0}},
+    {"kind": "mark", "own": {"stand": 0, "slot": 1}},
+    {"kind": "mark", "own": {"stand": 3, "slot": 0}},
+    {"kind": "mark", "own": {"stand": 3, "slot": 1}}
+  ],
+  "waiting": [0],
+  "chosen": null
+}
+```
+
+The seat sends its choice and the next seat gets the turn to mark. Every seat then receives a `state` where `view.marking` and the pool changed and the `log` has a `mark` event (`wire` is the public value, `own` the place):
+
+```json
+{"type": "act", "move": {"kind": "mark", "own": {"stand": 0, "slot": 1}}}
+```
+
+```json
+{"n": 0, "type": "mark", "actor": 0, "own": {"stand": 0, "slot": 1}, "wire": "number:7"}
+```
+
+Marking a value whose pool is empty (two tokens already placed) is `illegal_move`, and so is a `mark` from a seat that is not the active one (`not_your_turn`). When the last seat has marked, `marking` becomes `false` and `active` is the first seat of the game.
+
+**A guess with an own wire.** A `guess` names the actor's own wire, never a bare value. Legal moves with two stands on the table of seat 0 (each pointed-at wire is combined with each own uncut wire):
+
+```json
+{"kind": "guess", "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 1}}
+```
+
+A hit cuts exactly those two wires, a miss advances the failure counter (log events, `wire` is the type of the named own wire):
+
+```json
+{"n": 9, "type": "guess", "actor": 0, "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 1}, "wire": "number:7", "hit": true, "no_token": false}
+{"n": 10, "type": "guess", "actor": 1, "target": {"stand": 3, "slot": 2}, "own": {"stand": 1, "slot": 0}, "wire": "number:4", "hit": false, "no_token": false}
+```
+
+**Twin guess (equipment).** Two own wires of different types; on a hit the own wire whose type matched is cut:
+
+```json
+{"kind": "double_guess", "equipment": "example-twin-guess", "target": {"stand": 2, "slot": 0}, "own": {"stand": 0, "slot": 1}, "other": {"stand": 3, "slot": 0}}
+{"n": 11, "type": "double_guess", "actor": 0, "target": {"stand": 2, "slot": 0}, "own": [{"stand": 0, "slot": 1}, {"stand": 3, "slot": 0}], "wires": ["number:7", "number:3"], "hit": true, "cut": "number:3", "no_token": false}
+```
+
+**Helper: double detector.** Two different uncut wires on one stand of another seat plus one own wire. Hit: the target wire that has the value is cut (the lower slot if both match) together with the own wire. Miss: a failed guess at `a`.
+
+```json
+{"kind": "double_detector", "a": {"stand": 1, "slot": 0}, "b": {"stand": 1, "slot": 1}, "own": {"stand": 0, "slot": 1}}
+{"n": 12, "type": "double_detector", "actor": 0, "a": {"stand": 1, "slot": 0}, "b": {"stand": 1, "slot": 1}, "own": {"stand": 0, "slot": 1}, "wire": "number:7", "hit": true, "cut": {"stand": 1, "slot": 1}, "no_token": false}
+```
+
+After it, the seat's entry in `view.helpers` shows `"uses_left": 0, "used": true`, and `double_detector` is no longer in its `legal` list.
+
+**Failed guess when the pool is empty.** `no_token` is `true`: the pointed-at wire stays `hidden` and everybody knows its value has no token left (`tokens_left` of its value is `0`).
+
+```json
+{"n": 13, "type": "guess", "actor": 2, "target": {"stand": 0, "slot": 3}, "own": {"stand": 2, "slot": 0}, "wire": "number:7", "hit": false, "no_token": true}
+```
+
 #### `game_over`
 
 ```json
@@ -313,10 +392,12 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
        "uses": 2, "uses_left": 1, "effect": {"type": "peek"}}
     ],
     "helpers": [
-      {"id": "helper-sapper", "name": "...", "description": "...", "effect": {"type": "double_detector"}, "used": false}
+      {"seat": 0, "id": "helper-sapper", "name": "...", "description": "...", "effect": {"type": "double_detector"},
+       "uses": 1, "uses_left": 1, "used": false}
     ],
     "announced": [false, false, false],
     "marking": false,
+    "marked": [true, true, true],
     "tokens_left": {"number:1": 2, "number:2": 1, "number:3": 0},
     "owners": [0, 1, 2, 0],
     "stands": [
@@ -370,9 +451,10 @@ Sent after every applied action (human or bot), at the start, and when a seat (r
 | `rules` | `hidden_tokens` (a wrong guess leaves no info token), `sequence` (ordered groups of wire keys: a type can only be named once every wire of the earlier groups is cut), `turn_limit` (main actions after which an unwon game is lost, or `null`), `communication` (every seat may announce one wire once), `setup_marks` (every seat marks one own wire before the first turn) and `helpers` (every seat holds a helper card). |
 | `wires` | The wire types in play, sorted by sort position: `key`, `kind`, `value` (the number, or `null` for special wires), `copies` in play, `nameable` (can be named in a guess), `ends_game_on_cut` (a hazard). Public. |
 | `equipment` | The team's cards: `id`, `description`, `uses`, `uses_left` and the `effect` (`peek`, `reveal_parity` with `modulus`, `compare` with `or_equal`, `double_guess`, `absorb_failure`, `swap_wires`). |
-| `helpers` | One entry per seat, in seat order (empty when the mission has no helpers): `id`, Polish `name` and `description`, `effect` (`{"type": "double_detector"}`) and `used`. Public. |
+| `helpers` | One entry per seat, in seat order (empty when the mission has no helpers): `seat`, `id`, Polish `name` and `description`, `effect` (`{"type": "double_detector"}`), `uses` (always 1 for now), `uses_left` and `used` (`uses_left` is 0 once used). Public. |
 | `announced` | Per seat: has announced a wire already. |
-| `marking` | `true` while the setup marks go on: `active` is the seat to mark and its legal moves are `mark` moves. |
+| `marking` | `true` while the setup marks go on: `active` is the seat to mark and its legal moves are `mark` moves (only for wires whose value still has a token in `tokens_left`). |
+| `marked` | Per seat: has made its setup mark already. All `false` at the start of the marking, all `true` once it is over (and when the mission has no setup marks, always `false`). One mark per seat, even for a seat with two stands. |
 | `tokens_left` | Info tokens left in the pool per numbered wire key (two per value at the start, for the whole game). A key with `0` takes no more tokens. |
 | `owners` | The seat that holds each stand. |
 | `stands` | One list per stand, in stand order, each wire `{"state", "wire"}`; see below. |
