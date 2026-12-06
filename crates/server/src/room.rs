@@ -631,12 +631,14 @@ mod tests {
         );
     }
 
-    /// Picks the first solo cut, else the first guess, of a wire-coop state.
+    /// Picks the first setup mark, else the first solo cut, else the first
+    /// guess, of a wire-coop state.
     fn pick(state: &serde_json::Value) -> serde_json::Value {
         let legal = state["legal"].as_array().unwrap();
         legal
             .iter()
-            .find(|m| m["kind"] == "solo_cut")
+            .find(|m| m["kind"] == "mark")
+            .or_else(|| legal.iter().find(|m| m["kind"] == "solo_cut"))
             .or_else(|| legal.iter().find(|m| m["kind"] == "guess"))
             .expect("a main action is always legal")
             .clone()
@@ -705,18 +707,16 @@ mod tests {
             r.act(other, other as u64 + 1, mv.clone()).unwrap_err().code,
             ErrorCode::NotYourTurn
         );
-        // Unknown wire, an own wire as target, a wire the actor does not hold.
-        let target = json!({"kind": "guess", "target": other, "slot": 0});
-        let mut unknown = target.clone();
-        unknown["wire"] = json!("number:99");
+        // An unknown wire, and a guess while the setup marks are going on.
+        let unknown = json!({"kind": "solo_cut", "wire": "number:99"});
         assert_eq!(
             r.act(active, active as u64 + 1, unknown).unwrap_err().code,
             ErrorCode::BadRequest
         );
-        let mut own = json!({"kind": "guess", "target": active, "slot": 0});
-        own["wire"] = mv["wire"].clone();
+        let early = json!({"kind": "guess", "target": {"stand": 0, "slot": 0},
+            "own": {"stand": 0, "slot": 0}});
         assert_eq!(
-            r.act(active, active as u64 + 1, own).unwrap_err().code,
+            r.act(active, active as u64 + 1, early).unwrap_err().code,
             ErrorCode::IllegalMove
         );
         r.act(active, active as u64 + 1, mv).unwrap();
