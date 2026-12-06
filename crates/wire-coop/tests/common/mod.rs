@@ -14,7 +14,16 @@ pub fn config_with(registry: Option<&str>, mission_json: &str) -> Config {
     Config {
         registry,
         mission: missions.missions[0].clone(),
+        equipment: Vec::new(),
     }
+}
+
+/// `config` with the equipment cards given as JSON (`{"equipment": [...]}`).
+pub fn with_cards(mut config: Config, cards: &str) -> Config {
+    config.equipment = wire_coop::EquipmentSet::from_json(cards)
+        .expect("equipment")
+        .equipment;
+    config
 }
 
 /// A mission with the given sparse wire map and extra fields (may be empty).

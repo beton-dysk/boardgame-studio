@@ -77,14 +77,23 @@ fn type_entries_override_kind_entries() {
 fn missions_accept_a_bare_array_and_optional_objects() {
     let set = MissionSet::from_json(
         r#"[{"id": "a", "players": {"min": 3, "max": 4}, "wires": {"number": 1},
-             "setup": {"x": 1}, "rules": {"y": [1, 2]}, "failure_limit": 5}]"#,
+             "setup": {"face_up_start": 2},
+             "rules": {"hidden_tokens": true, "turn_limit": 30, "communication": true,
+                       "sequence": [[1, 2], ["number:3"]]},
+             "failure_limit": 5}]"#,
     )
     .unwrap();
     let m = &set.missions[0];
     assert_eq!(m.failure_limit_for(4), 5);
-    assert_eq!(m.setup["x"], 1);
-    assert_eq!(m.rules["y"][1], 2);
+    assert_eq!(m.setup.face_up_start, 2);
+    assert!(m.rules.hidden_tokens && m.rules.communication && !m.rules.no_solo_cut);
+    assert_eq!(m.rules.turn_limit, Some(30));
+    assert_eq!(m.rules.sequence.len(), 2);
     assert!(m.toggles.solo_cut && m.toggles.public_claims);
+    // Without the objects every option is off.
+    let bare = mission(r#"{"number": 1}"#, "");
+    assert_eq!(bare.mission.setup.face_up_start, 0);
+    assert_eq!(bare.mission.rules, wire_coop::RulesDef::default());
     let plain = mission(r#"{"number": 1}"#, "");
     assert_eq!(plain.mission.failure_limit_for(4), 4);
     // Mission data round trips.

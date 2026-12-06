@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wire-coop/wires.schema.json",
+  "title": "Wire Co-op wire registry",
+  "description": "The kinds of wires that exist (data/wires.json). A mission picks wires from this registry. Every wire type needs its own sort position over the whole registry, and a mission can use at most 128 types.",
+  "type": "object",
+  "required": ["kinds"],
+  "additionalProperties": false,
+  "properties": {
+    "kinds": {
+      "description": "Kinds by name. A kind name must not be empty and must not contain a colon. The type keys are `kind:position`, for example `number:3` or `hazard:3.5`.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/kind" }
+    }
+  },
+  "$defs": {
+    "kind": {
+      "description": "One kind of wire with one or more types.",
+      "type": "object",
+      "required": ["copies"],
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["values"], "properties": { "values": { "minItems": 1 } } },
+        { "required": ["sort_pos"], "properties": { "sort_pos": { "minItems": 1 } } }
+      ],
+      "properties": {
+        "values": {
+          "description": "Numbered wires: one type per value, sort position = the value. Key `kind:value`.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 },
+          "uniqueItems": true
+        },
+        "sort_pos": {
+          "description": "Wires without a number: one type per fractional position, for example 3.5 sorts between the 3s and the 4s. Key `kind:position`.",
+          "type": "array",
+          "items": { "type": "number" },
+          "uniqueItems": true
+        },
+        "copies": {
+          "description": "Copies of each type that exist (the most a mission can use).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "ends_game_on_cut": {
+          "description": "Revealing a wire of this kind loses the game at once; such a wire does not have to be cut and cannot be named.",
+          "type": "boolean",
+          "default": false
+        },
+        "nameable": {
+          "description": "Whether players can name this kind. Default: true unless `ends_game_on_cut`.",
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "kinds": {
+        "number": { "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "copies": 4 },
+        "hazard": { "sort_pos": [3.5, 8.5], "copies": 1, "ends_game_on_cut": true },
+        "neutral": { "sort_pos": [6.25], "copies": 2 }
+      }
+    }
+  ]
+}
