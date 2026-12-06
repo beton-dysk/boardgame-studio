@@ -529,6 +529,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "tower-http",
+ "wire-coop",
 ]
 
 [[package]]

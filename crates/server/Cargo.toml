@@ -1,6 +1,6 @@
 [package]
 name = "server"
-description = "Game server: in-memory rooms, WebSocket play, heuristic bots, static web client"
+description = "Game server: in-memory rooms of several games, WebSocket play, bots, static web client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 engine = { path = "../engine" }
 civ-draft = { path = "../civ-draft" }
+wire-coop = { path = "../wire-coop" }
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", features = ["ws"] }
