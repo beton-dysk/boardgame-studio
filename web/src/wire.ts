@@ -130,6 +130,44 @@ export function standOrder(stands: StandModel[], me: number, seats: number): Sta
   return [...stands].sort((a, b) => rank(a) - rank(b) || a.stand - b.stand);
 }
 
+// ---- The table seen from above ----
+
+/** Where a seat sits at the table, seen from the viewer's seat (the bottom). */
+export type Place = 'bottom' | 'left' | 'top' | 'right';
+
+/**
+ * The place of every seat. The viewer sits at the bottom and the other seats
+ * follow clockwise: first the left edge, then the top, then the right edge.
+ */
+export function seatPlaces(seats: number, me: number): Place[] {
+  const others = Math.max(0, seats - 1);
+  const ring: Place[] =
+    others <= 1
+      ? ['top']
+      : others === 2
+        ? ['left', 'right']
+        : ['left', ...Array.from({ length: others - 2 }, (): Place => 'top'), 'right'];
+  return Array.from({ length: seats }, (_, seat) => {
+    const r = (seat - me + seats) % seats;
+    return r === 0 ? 'bottom' : ring[r - 1];
+  });
+}
+
+/** Which way a wire's terminal points for a seat at `place` (see `Orient` in wire-svg.ts). */
+export function orientOf(place: Place): 'up' | 'down' | 'left' | 'right' {
+  return place === 'bottom' ? 'up' : place === 'top' ? 'down' : place === 'left' ? 'right' : 'left';
+}
+
+/** The stands grouped by the place of their owner, in stand order inside a place. */
+export function tableZones(stands: StandModel[], seats: number, me: number): Record<Place, StandModel[]> {
+  const places = seatPlaces(seats, me);
+  const zones: Record<Place, StandModel[]> = { top: [], left: [], right: [], bottom: [] };
+  for (const s of [...stands].sort((a, b) => a.stand - b.stand)) zones[places[s.seat] ?? 'top'].push(s);
+  // Seats go clockwise: along the top edge from the left corner to the right one.
+  zones.top.sort((a, b) => ((a.seat - me + seats) % seats) - ((b.seat - me + seats) % seats) || a.stand - b.stand);
+  return zones;
+}
+
 // ---- Setup marks: the token pool ----
 
 export interface PoolEntry {
@@ -440,7 +478,10 @@ export function ownText(ctx: TextCtx, s: Spot): string {
   return ownOf(ctx, s);
 }
 
-const noToken = (hit: boolean, no_token: boolean): string => (!hit && no_token ? ' (brak żetonu tej wartości)' : '');
+/** A failed guess normally leaves a token on the wire; say so when the pool of its value was empty. */
+export const NO_TOKEN_TEXT = ' (nie położono żetonu: pula żetonów wartości tego kabla jest pusta, kabel zostaje zakryty)';
+
+const noToken = (hit: boolean, no_token: boolean): string => (!hit && no_token ? NO_TOKEN_TEXT : '');
 
 /** One log line, e.g. `Bot 2 wskazał 3. kabel gracza Ania, wybierając swój 1. kabel: 7 – trafienie`. */
 export function logText(ev: WireLogEvent, ctx: TextCtx): string {

@@ -107,7 +107,12 @@ function copperEnd(y: number): string {
   );
 }
 
-function tag(look: WireLook): string {
+/** Keeps a label upright inside a rotated drawing: turns it back around its own centre. */
+function upright(inner: string, un: number, cx: number, cy: number): string {
+  return un === 0 ? inner : `<g transform="rotate(${un} ${cx} ${cy})">${inner}</g>`;
+}
+
+function tag(look: WireLook, un = 0): string {
   const paper = look.back
     ? '<rect x="4" y="68" width="32" height="28" rx="6" fill="#3a3543" stroke="#5a5367" stroke-width="1.4"/>'
     : '<rect x="4" y="68" width="32" height="28" rx="6" fill="#f4efe2" stroke="#6f685a" stroke-width="1.4"/>';
@@ -125,15 +130,18 @@ function tag(look: WireLook): string {
   } else {
     label = `<circle cx="20" cy="84" r="6.5" fill="none" stroke="${INK}" stroke-width="2.4"/>`;
   }
-  return paper + hole + label;
+  return paper + hole + upright(label, un, 20, 82);
 }
 
-function coin(value: number): string {
+function coin(value: number, un = 0): string {
   const v = String(value);
-  return (
+  return upright(
     '<circle cx="20" cy="40" r="10.5" fill="#f2b84b" stroke="#a8741a" stroke-width="1.6"/>' +
     '<circle cx="20" cy="40" r="7.8" fill="none" stroke="#a8741a" stroke-width=".7" opacity=".6"/>' +
-    `<text x="20" y="${v.length > 1 ? 44.2 : 45}" text-anchor="middle" font-size="${v.length > 1 ? 11.5 : 13}" font-weight="800" fill="#241a05">${v}</text>`
+    `<text x="20" y="${v.length > 1 ? 44.2 : 45}" text-anchor="middle" font-size="${v.length > 1 ? 11.5 : 13}" font-weight="800" fill="#241a05">${v}</text>`,
+    un,
+    20,
+    40,
   );
 }
 
@@ -150,7 +158,7 @@ function eye(): string {
 }
 
 /** The inner SVG elements of one wire (no `<svg>` wrapper). */
-export function wireShapes(look: WireLook): string {
+export function wireShapes(look: WireLook, un = 0): string {
   const fill = bodyFill(look);
   if (look.cut) {
     // Two pieces with a gap; the lower one is knocked a little crooked.
@@ -162,24 +170,41 @@ export function wireShapes(look: WireLook): string {
       body(50, 22, fill) +
       copperEnd(50) +
       '</g>' +
-      tag(look)
+      tag(look, un)
     );
   }
   return (
     terminal() +
     body(16, 56, fill, !look.back) +
-    (look.token != null ? (look.back ? coin(look.token) : cornerCoin()) : '') +
-    tag(look) +
+    (look.token != null ? (look.back ? coin(look.token, un) : cornerCoin()) : '') +
+    tag(look, un) +
     (look.secret ? eye() : '')
   );
 }
 
 export const WIRE_VIEWBOX = '0 0 40 100';
 
+/**
+ * Which way the terminal of a wire points on the table: `up` for the seat at the
+ * bottom (the viewer), `down` for the seat across, `right` for the seat on the
+ * left and `left` for the seat on the right. Numbers and tags stay upright.
+ */
+export type Orient = 'up' | 'down' | 'left' | 'right';
+
+export const ORIENT: Record<Orient, { box: string; transform: string; un: number }> = {
+  up: { box: WIRE_VIEWBOX, transform: '', un: 0 },
+  down: { box: WIRE_VIEWBOX, transform: 'rotate(180 20 50)', un: 180 },
+  right: { box: '0 0 100 40', transform: 'translate(100 0) rotate(90)', un: -90 },
+  left: { box: '0 0 100 40', transform: 'translate(0 40) rotate(-90)', un: 90 },
+};
+
 /** One wire as an `<svg>` string. Safe for innerHTML: only fixed text and digits go in. */
-export function wireSvg(d: WireDrawing): string {
+export function wireSvg(d: WireDrawing, orient: Orient = 'up'): string {
   const look = wireLook(d);
-  return `<svg class="w-svg" viewBox="${WIRE_VIEWBOX}" aria-hidden="true" focusable="false">${wireShapes(look)}</svg>`;
+  const o = ORIENT[orient];
+  const shapes = wireShapes(look, o.un);
+  const inner = o.transform ? `<g transform="${o.transform}">${shapes}</g>` : shapes;
+  return `<svg class="w-svg o-${orient}" viewBox="${o.box}" aria-hidden="true" focusable="false">${inner}</svg>`;
 }
 
 /** A small wire tag (value chip) for value lists and the token pool. */

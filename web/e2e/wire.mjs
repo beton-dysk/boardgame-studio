@@ -5,8 +5,11 @@
 //   - a 2-player game, where I hold two stands,
 //   - a 3-player game with the setup mark, own-wire choice, the twin-guess
 //     card, the spyglass and the helper's double detector.
+// The table is a top-down view: stands at their owners' seats (mine at the
+// bottom), the token pool, the failure counter and the equipment in the middle.
 // Screenshots of the lobby with the mission card (front and back), the setup
-// mark step, the table with two stands and the end screen are saved to $OUT.
+// mark step with the pool in the middle, the table mid-game with 2 and 3
+// players, a zoomed stand and the end screen are saved to $OUT.
 //
 // Not part of `npm test` (it needs a running server and a browser). Start the
 // server with a short bot pause, then run it with the Playwright image next to
@@ -36,8 +39,15 @@ function check(cond, msg) {
   console.log(`ok - ${msg}`);
 }
 
+// The sticky page header and action bar would cover parts of an element in element screenshots.
 const shot = (target, name, opts = {}) =>
-  target.screenshot({ path: `${OUT}/${name}.jpg`, type: 'jpeg', quality: 62, ...opts });
+  target.screenshot({
+    path: `${OUT}/${name}.jpg`,
+    type: 'jpeg',
+    quality: 62,
+    ...(typeof target.goto === 'function' ? {} : { style: 'header.top, section.w-action { visibility: hidden !important; }' }),
+    ...opts,
+  });
 
 async function newPage(browser) {
   const context = await browser.newContext({ ...devices['iPhone 13'], deviceScaleFactor: 2 });
@@ -65,7 +75,7 @@ async function createRoom(page, { mission = null, equipment = [], seats = null }
   await start.waitFor();
   await page.waitForFunction(() => !document.querySelector('button.primary')?.disabled);
   await start.click();
-  await page.locator('.w-stands').waitFor();
+  await page.locator('.w-table').waitFor();
 }
 
 const text = async (loc) => (await loc.allTextContents()).join('\n');
@@ -80,8 +90,8 @@ const myTurn = (page) => page.locator('section.w-status.your-turn').count();
 async function setupMark(page, onStep) {
   await page.locator('section.w-marks').waitFor({ timeout: 10_000 });
   check((await page.locator('section.w-marks h3').textContent()) === 'Oznacz jeden swój kabel', 'the setup step asks me to mark one own wire');
-  const pool = page.locator('.w-marks .w-pool-item');
-  check((await pool.count()) === 12, 'the pool shows 12 values');
+  const pool = page.locator('.w-table .w-centre.marking .w-pool-item');
+  check((await pool.count()) === 12, 'the pool lies in the middle of the table and shows 12 values');
   const left = await pool.evaluateAll((els) => els.map((e) => Number(e.dataset.left)));
   check(left.every((n) => n === 2), 'every value has 2 tokens at the start');
   check((await page.locator('.w-wire.pick').count()) === 0, 'no other seat\'s wire can be tapped while marking');
@@ -189,8 +199,6 @@ async function tabs(browser) {
   const front = (await page.locator('.mc-face.front').textContent()) ?? '';
   check(/Gracze: 3–5/.test(front) && /Limit błędów/.test(front) && /Nowość/.test(front), 'the front lists players, failure limit and what is new');
   await card.scrollIntoViewIfNeeded();
-  // The sticky page header would cover the top of a tall card in the element screenshots.
-  await page.addStyleTag({ content: 'header.top { visibility: hidden !important; }' });
   await shot(card, 'wire-1-mission-card-front');
   await card.click();
   await page.waitForTimeout(450);
@@ -214,7 +222,11 @@ async function twoPlayers(browser) {
   await page.goto(`${BASE}/g/wire-coop`);
   await page.locator('select[name=mission]').waitFor();
   await createRoom(page, { seats: 2 });
-  check((await page.locator('.w-stand').count()) === 4, 'four stands are drawn');
+  check((await page.locator('.w-table .w-stand').count()) === 4, 'four stands are drawn on the table');
+  check((await page.locator('.w-zone.z-bottom .w-stand.mine').count()) === 2, 'both of my stands are in front of me, at the bottom');
+  check((await page.locator('.w-zone.z-top .w-stand:not(.mine)').count()) === 2, 'the other player\'s two stands are across the table');
+  check((await page.locator('.w-centre #w-failures').count()) === 1 && (await page.locator('.w-centre #w-pool').count()) === 1, 'the failure counter and the token pool are in the middle');
+  check((await page.locator('#w-0-0, #stand-1, #seat-1, #w-failures, #tok-number-1-0, #helper-0').count()) === 6, 'wires, stands, seats, tokens and cards have stable ids');
   const mine = await page.locator('.w-stand.mine .w-stand-head b').allTextContents();
   check(mine.join('|') === 'Twój stojak 1/2|Twój stojak 2/2', `I hold two stands (${mine.join(', ')})`);
   const bot = await page.locator('.w-stand:not(.mine) .w-stand-head b').allTextContents();
@@ -226,7 +238,9 @@ async function twoPlayers(browser) {
   check((await page.locator('.w-stand.mine .w-wire.down').count()) === 0, 'none of my own wires is face down');
 
   await setupMark(page);
-  check((await page.locator('.w-helper').count()) === 2, 'both helper cards are shown');
+  check((await page.locator('.w-helper').count()) === 2, 'both helper cards are shown (mine in front of me, the bot\'s at its seat)');
+  check((await page.locator('.w-zone.z-bottom .w-helper.mine').count()) === 1 && (await page.locator('.w-zone.z-top .w-helper:not(.mine)').count()) === 1, 'each helper card sits at its seat');
+  check(!(await page.locator('.w-status .w-failures').count()), 'the failure counter is not in the status bar any more');
   const marks = await text(page.locator('.w-log-list li.ev-mark'));
   check(/Tester oznaczył\(a\)/.test(marks) && /Bot 2 oznaczył/.test(marks), 'the log shows my mark and the bot\'s');
 
@@ -236,8 +250,9 @@ async function twoPlayers(browser) {
       // Mid-game (a game can end after two turns, so the first one counts too; the later shot wins).
       if (n > 2) return false;
       shotTaken = true;
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await shot(page, 'wire-4-table-two-stands');
+      await shot(page.locator('#w-table'), 'wire-4-two-players-table');
+      await page.locator('#w-table').scrollIntoViewIfNeeded();
+      await shot(page, 'wire-4-two-players-view');
       return false;
     },
   });
@@ -270,11 +285,14 @@ async function threePlayers(browser) {
   await page.goto(`${BASE}/g/wire-coop`);
   await page.locator('select[name=mission]').waitFor();
   await createRoom(page, { seats: 3, equipment: ['example-spyglass', 'example-twin-guess'] });
-  const standIds = await page.locator('.w-stand').evaluateAll((els) => els.map((e) => `${e.dataset.stand}:${e.dataset.seat}`));
+  const standIds = await page.locator('.w-table .w-stand').evaluateAll((els) => els.map((e) => `${e.dataset.stand}:${e.dataset.seat}`));
   check(standIds.sort().join(',') === '0:0,1:1,2:2,3:0', `the captain holds stands 1 and 4 (${standIds.sort().join(' ')})`);
-  check((await page.locator('.w-eq').count()) === 2, 'both equipment cards are on the table');
+  check((await page.locator('.w-zone.z-left .w-stand').count()) === 1 && (await page.locator('.w-zone.z-right .w-stand').count()) === 1, 'the other two players sit at the left and the right edge');
+  check((await page.locator('.w-zone.z-left .w-wire svg.o-right').count()) > 0, 'a side stand is turned to face the centre');
+  check((await page.locator('.w-centre .w-eq').count()) === 2, 'the equipment cards lie in the middle of the table');
 
   await setupMark(page, async () => {
+    await shot(page.locator('#w-table'), 'wire-3-setup-mark-table');
     await page.evaluate(() => window.scrollTo(0, 0));
     await shot(page, 'wire-3-setup-mark');
   });
@@ -284,6 +302,17 @@ async function threePlayers(browser) {
   const left = await page.locator('.w-pool-item').evaluateAll((els) => els.reduce((s, e) => s + Number(e.dataset.left), 0));
   check(left === 24 - 3, `three tokens left the pool (${left} of 24 left)`);
   check((await page.locator('.w-wire.marked').count()) >= 3, 'marked wires show their token');
+  const empty = page.locator('.w-pool-item.empty');
+  check((await empty.count()) === (await page.locator('.w-pool-item[data-left="0"]').count()), 'a value without tokens is marked as empty in the pool');
+
+  // Tapping another player's stand zooms it; tapping again (or the button) closes the zoom.
+  await page.locator('.w-zone.z-left .w-stand-head').click();
+  await page.locator('section.w-zoom').waitFor();
+  check((await page.locator('section.w-zoom .w-wire').count()) === (await page.locator('.w-zone.z-left .w-wire').count()), 'the zoomed stand shows all its wires');
+  await page.locator('section.w-zoom').scrollIntoViewIfNeeded();
+  await shot(page.locator('section.w-zoom'), 'wire-7-zoomed-stand');
+  await page.locator('section.w-zoom button:has-text("Zamknij")').click();
+  check((await page.locator('section.w-zoom').count()) === 0, 'the zoom closes');
 
   const used = { spy: false, twin: false, detector: false };
   await playToEnd(page, {
@@ -302,6 +331,7 @@ async function threePlayers(browser) {
         check(left === '1/2', `the card shows its uses left (${left})`);
         const log = (await page.locator('.w-log-list li').first().textContent()) ?? '';
         check(/zerknął\(a\).*Zerknięcie/.test(log), `the log shows the peek (${log})`);
+        check((await page.locator('.w-wire.anim-point').count()) > 0, 'the pointed wire is highlighted by an animation class');
         check(!/\d/.test(log.replace(/\d\. kabel/g, '').replace(/Bot \d/g, '').replace(/Bota \d/g, '').replace(/stojak \d\/\d/g, '')), 'the log does not leak the peeked value');
         check((await page.locator('section.w-status.your-turn').count()) === 1, 'a free action keeps my turn');
         return false;
@@ -317,8 +347,10 @@ async function threePlayers(browser) {
         const label = (await page.locator('button.w-confirm:not([disabled])').textContent()) ?? '';
         check(/ i /.test(label) && (label.match(/=/g) ?? []).length === 2, `the confirm button names two own wires (${label})`);
         // The own-wire choice: the target and both own wires are selected, the rest of my wires are dimmed or glowing.
-        await page.locator('.w-stand.mine').first().evaluate((el) => el.scrollIntoView({ block: 'start' }));
-        await shot(page, 'wire-5-own-wire-choice');
+        await page.locator('#w-table').scrollIntoViewIfNeeded();
+        await shot(page.locator('#w-table'), 'wire-5-three-players-table');
+        await page.locator('.w-zone.z-bottom').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await shot(page, 'wire-5-three-players-own-wire-choice');
         await page.locator('button.w-confirm').click();
         await page.locator('.w-log-list li.ev-double_guess').first().waitFor({ timeout: 5000 });
         const line = await page.locator('.w-log-list li.ev-double_guess').first().textContent();

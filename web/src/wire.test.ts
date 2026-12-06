@@ -368,7 +368,7 @@ describe('log texts', () => {
     ).toBe('Ola wskazał(a) 1. kabel gracza Bot 2, wybierając swój 2. kabel (stojak 1/2): 4 – pudło');
     expect(
       logText(ev({ type: 'guess', actor: 1, target: at(3, 1), own: at(1, 0), wire: null, hit: false, no_token: true }), text),
-    ).toBe('Bot 2 wskazał Twój 2. kabel (stojak 2/2), wybierając swój 1. kabel – pudło (brak żetonu tej wartości)');
+    ).toBe('Bot 2 wskazał Twój 2. kabel (stojak 2/2), wybierając swój 1. kabel – pudło (nie położono żetonu: pula żetonów wartości tego kabla jest pusta, kabel zostaje zakryty)');
   });
 
   it('describes solo cuts, announcements and absorbed failures', () => {
