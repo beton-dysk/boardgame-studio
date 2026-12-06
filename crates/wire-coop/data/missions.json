@@ -1,0 +1,38 @@
+{
+  "missions": [
+    {
+      "id": "example-basic",
+      "description": "Example mission written for tests and docs: numbered wires only.",
+      "players": {"min": 2, "max": 5},
+      "wires": {"number": 4}
+    },
+    {
+      "id": "example-hazard",
+      "description": "Example mission: two hazard wires hide in the rows; revealing one loses at once.",
+      "players": {"min": 3, "max": 5},
+      "wires": {"number": 4, "hazard:3.5": 1, "hazard:8.5": 1},
+      "rules": {"note": "free-form object reserved for later effects; the engine ignores it"}
+    },
+    {
+      "id": "example-neutral",
+      "description": "Example mission: two neutral wires have no number but must be cut too.",
+      "players": {"min": 3, "max": 5},
+      "wires": {"number": 4, "neutral:6.25": 2},
+      "setup": {"note": "free-form object reserved for later setup effects; the engine ignores it"}
+    },
+    {
+      "id": "example-short",
+      "description": "Example mission: a short set (two copies of each number) with a custom failure limit.",
+      "players": {"min": 2, "max": 4},
+      "wires": {"number": 2},
+      "failure_limit": 3
+    },
+    {
+      "id": "example-silent",
+      "description": "Example mission: no solo cuts, and the value named in a failed guess stays secret.",
+      "players": {"min": 3, "max": 5},
+      "wires": {"number": 4},
+      "toggles": {"solo_cut": false, "public_claims": false}
+    }
+  ]
+}
