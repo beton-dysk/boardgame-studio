@@ -25,13 +25,37 @@
           "type": "string",
           "minLength": 1
         },
+        "number": {
+          "description": "Number of the card (1, 2, ...); unique among the cards that have one.",
+          "type": "integer",
+          "minimum": 1
+        },
         "description": { "type": "string" },
+        "unlock": { "$ref": "#/$defs/unlock" },
         "uses": {
           "description": "How many times the card can be used in a game.",
           "type": "integer",
           "minimum": 1
         },
         "effect": { "$ref": "#/$defs/effect" }
+      }
+    },
+    "unlock": {
+      "description": "Optional unlock condition. Until it holds the card is locked: not legal to use (a passive card does not work either). Without it the card is usable from the start.",
+      "type": "object",
+      "required": ["cut"],
+      "additionalProperties": false,
+      "properties": {
+        "cut": {
+          "description": "Unlocked once at least `count` wires of the numbered `value` are cut, e.g. `{\"value\": 1, \"count\": 2}`.",
+          "type": "object",
+          "required": ["value", "count"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "integer", "minimum": 1 },
+            "count": { "type": "integer", "minimum": 1 }
+          }
+        }
       }
     },
     "effect": {
@@ -91,7 +115,7 @@
   "examples": [
     {
       "equipment": [
-        { "id": "my-lens", "uses": 2, "effect": { "type": "peek" } },
+        { "id": "my-lens", "number": 1, "uses": 2, "unlock": { "cut": { "value": 1, "count": 2 } }, "effect": { "type": "peek" } },
         { "id": "my-mod3", "uses": 1, "effect": { "type": "reveal_parity", "modulus": 3 } },
         { "id": "my-order", "uses": 2, "effect": { "type": "compare", "or_equal": true } }
       ]

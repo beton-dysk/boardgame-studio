@@ -196,4 +196,16 @@ fn the_built_in_cards_are_listed() {
     ] {
         assert!(list.contains(id), "{id}:\n{list}");
     }
+    // The card numbers and the unlock conditions are listed too.
+    let probe = list
+        .lines()
+        .find(|l| l.contains("example-parity-probe"))
+        .unwrap();
+    assert!(probe.starts_with("1\t"), "{probe}");
+    assert!(probe.contains("unlock: 2 cut of value 1"), "{probe}");
+    let spyglass = list
+        .lines()
+        .find(|l| l.contains("example-spyglass"))
+        .unwrap();
+    assert!(spyglass.contains("\tunlocked\t"), "{spyglass}");
 }

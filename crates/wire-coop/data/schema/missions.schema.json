@@ -149,6 +149,11 @@
               "description": "Every player gets a helper card (data/helpers.json) with a one-use ability.",
               "type": "boolean",
               "default": true
+            },
+            "mark_value": {
+              "description": "What a setup mark may show. `exact` (default): the value of its wire. `adjacent`: the value of its wire or the value one below or above (only values in play with a token left in the pool). Tokens of failed guesses, announcements and face-up wires always show the true value. Under `adjacent` the others only learn that the wire is within one of the shown value.",
+              "enum": ["exact", "adjacent"],
+              "default": "exact"
             }
           }
         }

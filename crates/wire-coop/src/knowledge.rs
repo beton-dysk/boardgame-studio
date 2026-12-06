@@ -176,7 +176,8 @@ impl<'a> Knowledge<'a> {
 
         // What the view shows, plus the slots that public facts pin to one
         // type (the own wire named in a failed guess).
-        let facts = replay(view);
+        let mut facts = replay(view);
+        facts.extend(mark_facts(view));
         let mut known: Vec<Vec<Option<WireId>>> = view
             .stands
             .iter()
@@ -572,6 +573,34 @@ impl<'a> Knowledge<'a> {
     }
 }
 
+/// Facts from the tokens whose wire the view hides: a setup mark under
+/// `mark_value: adjacent` shows a value one off at most, so the wire is not
+/// assumed to equal the mark. The slots come from the current view, so these
+/// facts never go stale when a stand is sorted again.
+fn mark_facts(view: &View) -> Vec<Fact> {
+    let n_types = view.wires.len();
+    let mut facts = Vec::new();
+    for (stand, row) in view.stands.iter().enumerate() {
+        for (slot, s) in row.iter().enumerate() {
+            let Some(mark) = s.mark else { continue };
+            if s.wire.is_some() || mark.exact {
+                continue;
+            }
+            let Some(shown) = view.wires[mark.value].value else {
+                continue;
+            };
+            let mask = (0..n_types)
+                .filter(|&t| view.wires[t].value.is_some_and(|v| v.abs_diff(shown) <= 1))
+                .fold(0, |m, t| m | bit(t));
+            facts.push(Fact::Mask {
+                at: SlotRef { stand, slot },
+                mask,
+            });
+        }
+    }
+    facts
+}
+
 /// Replays the public log into the facts bound to slots (as of the moment
 /// they were learned). Slots that a fact pins to one type are treated as
 /// known by [`Knowledge::new`].
@@ -715,6 +744,8 @@ fn replay(view: &View) -> Vec<Fact> {
                 // Both stands were sorted again: their slots changed.
                 facts.retain(|f| !f.touches(a.stand) && !f.touches(b.stand));
             }
+            // A setup mark pins nothing here: under `exact` the view shows the
+            // wire, under `adjacent` see `mark_facts`.
             Event::Mark { .. }
             | Event::SoloCut { .. }
             | Event::Peek { .. }

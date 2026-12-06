@@ -237,7 +237,7 @@ pub struct Mission {
     #[serde(default)]
     pub setup: SetupDef,
     /// Rule options (`hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`,
-    /// `communication`, `setup_marks`, `helpers`).
+    /// `communication`, `setup_marks`, `helpers`, `mark_value`).
     #[serde(default)]
     pub rules: RulesDef,
 }
@@ -279,6 +279,20 @@ impl SeqEntry {
     }
 }
 
+/// What a setup mark may show (mission rule `mark_value`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkValue {
+    /// The token shows the value of its wire (default).
+    #[default]
+    Exact,
+    /// A setup mark may show the value of its wire or the value one below or
+    /// above it (only values that are in play, and only while the pool of the
+    /// shown value has a token). Tokens of every other kind (failed guesses,
+    /// announcements, face-up wires) always show the true value.
+    Adjacent,
+}
+
 /// Rule options of a mission (`rules` object); all are optional.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -306,6 +320,13 @@ pub struct RulesDef {
     /// Every player gets a helper card with a one-use ability (default on).
     #[serde(default = "yes")]
     pub helpers: bool,
+    /// What a setup mark may show: `exact` (default) or `adjacent`.
+    #[serde(default, skip_serializing_if = "is_exact")]
+    pub mark_value: MarkValue,
+}
+
+fn is_exact(v: &MarkValue) -> bool {
+    *v == MarkValue::Exact
 }
 
 impl Default for RulesDef {
@@ -318,6 +339,7 @@ impl Default for RulesDef {
             communication: false,
             setup_marks: true,
             helpers: true,
+            mark_value: MarkValue::Exact,
         }
     }
 }
@@ -563,13 +585,39 @@ fn two() -> u32 {
     2
 }
 
+/// When a shared equipment card becomes usable. Until the condition holds the
+/// card is locked: it is not legal to use (not even a passive card works).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unlock {
+    /// Usable once at least `count` wires of the numbered `value` are cut:
+    /// `{"cut": {"value": 1, "count": 2}}`.
+    Cut(CutCondition),
+}
+
+/// The condition of [`Unlock::Cut`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CutCondition {
+    /// The number of the wires that count.
+    pub value: u32,
+    /// How many of them must be cut.
+    pub count: u32,
+}
+
 /// One equipment card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Equipment {
     pub id: String,
+    /// Number of the card (unique among the cards that have one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Unlock condition; absent means the card is usable from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock: Option<Unlock>,
     /// How many times the card can be used in a game.
     pub uses: u32,
     pub effect: Effect,
@@ -614,6 +662,25 @@ impl EquipmentSet {
             }
             if c.uses == 0 {
                 return err(format!("equipment: `{}` needs at least 1 use", c.id));
+            }
+            if c.number == Some(0) {
+                return err(format!(
+                    "equipment: `{}` has number 0 (numbers start at 1)",
+                    c.id
+                ));
+            }
+            if let Some(n) = c.number {
+                if self.equipment[..i].iter().any(|o| o.number == Some(n)) {
+                    return err(format!("equipment: card number {n} is used twice"));
+                }
+            }
+            if let Some(Unlock::Cut(cond)) = c.unlock {
+                if cond.value == 0 || cond.count == 0 {
+                    return err(format!(
+                        "equipment: `{}` needs unlock.cut value and count >= 1",
+                        c.id
+                    ));
+                }
             }
             if let Effect::RevealParity { modulus } = c.effect {
                 if modulus < 2 {

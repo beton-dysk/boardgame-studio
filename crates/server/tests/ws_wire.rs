@@ -152,7 +152,21 @@ fn assert_no_leak(state: &Value, seat: usize, state_room: &server::room::Room) {
             let state = serde_json::to_value(real[i].state).unwrap();
             assert_eq!(slot["state"], state, "state of wire {p}/{i}");
             let at = wire_coop::SlotRef { stand: p, slot: i };
-            let allowed = game.owners[p] == seat || state != "hidden" || game.peeked(seat, at);
+            // Tokens are public; a token that may not show the true type
+            // (setup marks under `mark_value: adjacent`) hides the wire.
+            let exact = real[i].mark.is_none_or(|m| m.exact);
+            let allowed = game.owners[p] == seat
+                || state == "cut"
+                || (state == "marked" && exact)
+                || game.peeked(seat, at);
+            match real[i].mark {
+                Some(m) => assert_eq!(
+                    slot["mark"],
+                    json!({"wire": game.wires[m.value].key, "exact": m.exact}),
+                    "mark of wire {p}/{i}"
+                ),
+                None => assert!(slot["mark"].is_null(), "mark of wire {p}/{i}"),
+            }
             match shown {
                 Some(key) => {
                     assert!(allowed, "seat {seat} sees hidden wire {p}/{i} = {key}");
@@ -196,6 +210,10 @@ fn assert_no_leak(state: &Value, seat: usize, state_room: &server::room::Room) {
         assert_eq!(h["uses"], 1);
         assert_eq!(h["uses_left"], u32::from(!game.helper_used[p]));
         assert_eq!(h["used"], game.helper_used[p]);
+        assert_eq!(
+            h["side"],
+            if game.helper_used[p] { "back" } else { "front" }
+        );
     }
     // The setup marking: whose turn, who has marked, pool counts.
     assert_eq!(view["marking"], game.marking);
@@ -259,6 +277,16 @@ async fn games_endpoint_lists_games_missions_and_equipment() {
     let equipment = wire["options"]["equipment"].as_array().unwrap();
     assert!(equipment.iter().any(|c| c["id"] == "example-spyglass"));
     assert!(equipment.iter().all(|c| c["effect"]["type"].is_string()));
+    // Numbered cards, some with an unlock condition.
+    assert!(equipment.iter().all(|c| c["number"].is_u64()));
+    let probe = equipment
+        .iter()
+        .find(|c| c["id"] == "example-parity-probe")
+        .unwrap();
+    assert_eq!(probe["unlock"], json!({"cut": {"value": 1, "count": 2}}));
+    assert!(equipment
+        .iter()
+        .any(|c| c["id"] == "example-spyglass" && c["unlock"].is_null()));
     assert!(missions
         .iter()
         .any(|m| m["id"] == wire["options"]["default_mission"]));
@@ -768,4 +796,308 @@ async fn setup_marks_respect_the_token_pool() {
     let room = state.room(&code).unwrap();
     let room = lock(&room);
     assert_no_leak(&after, 0, &room);
+}
+
+/// A seed of a two-seat game of `mission` where seat 0 marks first, takes the
+/// first turn and holds a wire of `value` at `own` while seat 1 holds another
+/// one at `target`: a guess there is a sure hit.
+fn find_pair(mission: &str, value: u32) -> (u64, (usize, usize), (usize, usize)) {
+    use engine::Game;
+    let config = wire_coop::Config::builtin_mission(mission).unwrap();
+    for seed in 0..2000u64 {
+        let game = wire_coop::WireCoop::new_game(&config, 2, seed).unwrap();
+        if !game.marking || game.start != 0 {
+            continue;
+        }
+        let spot_of = |seat: usize| {
+            game.stands.iter().enumerate().find_map(|(st, row)| {
+                if game.owners[st] != seat {
+                    return None;
+                }
+                row.iter()
+                    .position(|s| game.wires[s.wire].value == Some(value))
+                    .map(|i| (st, i))
+            })
+        };
+        if let (Some(own), Some(target)) = (spot_of(0), spot_of(1)) {
+            return (seed, own, target);
+        }
+    }
+    panic!("no suitable deal");
+}
+
+/// The next `state` of `ws` with at least this `step`.
+async fn state_from(ws: &mut Ws, step: u64) -> Value {
+    loop {
+        let m = recv_type(ws, "state").await;
+        if m["step"].as_u64().unwrap() >= step {
+            return m;
+        }
+    }
+}
+
+#[tokio::test]
+async fn marks_stay_in_their_slots_after_a_cut_and_the_owner_sees_them() {
+    let (seed, own, target) = find_pair("example-basic", 5);
+    let (state, addr) = spawn_server(Duration::ZERO).await;
+    let code = create_room(
+        &state,
+        json!({"game": "wire-coop", "seats": 2, "config": {
+            "mission": "example-basic", "seed": seed}}),
+    )
+    .await;
+    let mut a = join(addr, &code, "Ala").await;
+    let mut b = join(addr, &code, "Bartek").await;
+    send(&mut a, json!({"type": "start"})).await;
+    let place = |(stand, slot): (usize, usize)| json!({"stand": stand, "slot": slot});
+    let key = "number:5";
+
+    // Seat 0 marks the wire that a later guess will cut.
+    let first = state_from(&mut a, 0).await;
+    assert_eq!(first["view"]["marking"], true);
+    send(
+        &mut a,
+        json!({"type": "act", "move": {"kind": "mark", "own": place(own)}}),
+    )
+    .await;
+    let sb = state_from(&mut b, 1).await;
+    let expected = json!({"wire": key, "exact": true});
+    // Everybody sees the mark, the owner too.
+    assert_eq!(sb["view"]["stands"][own.0][own.1]["mark"], expected);
+    let sa = state_from(&mut a, 1).await;
+    assert_eq!(sa["view"]["stands"][own.0][own.1]["mark"], expected);
+    assert_eq!(sa["view"]["stands"][own.0][own.1]["wire"], key);
+    // A wire without a token has no mark.
+    assert!(sa["view"]["stands"][target.0][target.1]["mark"].is_null());
+    let legal = sb["legal"].as_array().unwrap();
+    send(&mut b, json!({"type": "act", "move": legal[0].clone()})).await;
+
+    // Seat 0 cuts the marked wire with a guess at seat 1's 5.
+    let turn = state_from(&mut a, 2).await;
+    assert_eq!(turn["view"]["marking"], false);
+    assert_eq!(turn["waiting"], json!([0]));
+    send(
+        &mut a,
+        json!({"type": "act", "move": {"kind": "guess", "target": place(target),
+            "own": place(own)}}),
+    )
+    .await;
+    for ws in [&mut a, &mut b] {
+        let s = state_from(ws, 3).await;
+        let slot = &s["view"]["stands"][own.0][own.1];
+        assert_eq!(slot["state"], "cut");
+        assert_eq!(slot["wire"], key);
+        assert_eq!(slot["mark"], expected, "the token stays on the cut wire");
+        let seat = s["view"]["player"].as_u64().unwrap() as usize;
+        let shared = state.room(&code).unwrap();
+        let room = lock(&shared);
+        assert_no_leak(&s, seat, &room);
+    }
+}
+
+#[tokio::test]
+async fn locked_equipment_is_not_legal_until_its_condition_holds() {
+    // example-parity-probe unlocks with two cut wires of value 1.
+    let (seed, own, target) = find_pair("example-basic", 1);
+    let (state, addr) = spawn_server(Duration::ZERO).await;
+    let code = create_room(
+        &state,
+        json!({"game": "wire-coop", "seats": 2, "config": {
+            "mission": "example-basic", "equipment": ["example-parity-probe"], "seed": seed}}),
+    )
+    .await;
+    let mut a = join(addr, &code, "Ala").await;
+    let mut b = join(addr, &code, "Bartek").await;
+    send(&mut a, json!({"type": "start"})).await;
+    let place = |(stand, slot): (usize, usize)| json!({"stand": stand, "slot": slot});
+    let is_probe = |m: &Value| m["kind"] == "reveal_parity";
+
+    // Seat 0 marks anything, then seat 1.
+    let first = state_from(&mut a, 0).await;
+    let card = &first["view"]["equipment"][0];
+    assert_eq!(card["id"], "example-parity-probe");
+    assert_eq!(card["number"], 1);
+    assert_eq!(card["unlock"], json!({"cut": {"value": 1, "count": 2}}));
+    assert_eq!(card["unlocked"], false);
+    assert_eq!(card["progress"], json!({"have": 0, "need": 2}));
+    let mark = first["legal"][0].clone();
+    send(&mut a, json!({"type": "act", "move": mark})).await;
+    let sb = state_from(&mut b, 1).await;
+    send(
+        &mut b,
+        json!({"type": "act", "move": sb["legal"][0].clone()}),
+    )
+    .await;
+
+    // The card is locked: it is not among the legal moves, and playing it
+    // anyway is refused.
+    let turn = state_from(&mut a, 2).await;
+    assert_eq!(turn["waiting"], json!([0]));
+    assert_eq!(turn["view"]["equipment"][0]["unlocked"], false);
+    assert!(!turn["legal"].as_array().unwrap().iter().any(is_probe));
+    send(
+        &mut a,
+        json!({"type": "act", "move": {"kind": "reveal_parity",
+            "equipment": "example-parity-probe", "target": place(target)}}),
+    )
+    .await;
+    assert_eq!(recv_type(&mut a, "error").await["code"], "illegal_move");
+
+    // Cutting a pair of 1s unlocks it for the next turn.
+    send(
+        &mut a,
+        json!({"type": "act", "move": {"kind": "guess", "target": place(target),
+            "own": place(own)}}),
+    )
+    .await;
+    let next = state_from(&mut b, 3).await;
+    let card = &next["view"]["equipment"][0];
+    assert_eq!(card["unlocked"], true);
+    assert_eq!(card["progress"], json!({"have": 2, "need": 2}));
+    assert_eq!(
+        next["view"]["track"]["numbers"][0],
+        json!({"value": 1, "total": 4, "cut": 2})
+    );
+    assert_eq!(next["waiting"], json!([1]));
+    assert!(next["legal"].as_array().unwrap().iter().any(is_probe));
+}
+
+#[tokio::test]
+async fn adjacent_marks_show_a_value_one_off_and_hide_the_wire() {
+    let (state, addr) = spawn_server(Duration::ZERO).await;
+    let code = create_room(
+        &state,
+        json!({"game": "wire-coop", "seats": 2, "config": {
+            "mission": "example-adjacent", "seed": 17}}),
+    )
+    .await;
+    let mut a = join(addr, &code, "Ala").await;
+    let mut b = join(addr, &code, "Bartek").await;
+    send(&mut a, json!({"type": "start"})).await;
+    let first = state_from(&mut a, 0).await;
+    assert_eq!(first["view"]["rules"]["mark_value"], "adjacent");
+    // The plain mark is always offered; the false ones carry `shows`.
+    let legal = first["legal"].as_array().unwrap();
+    assert!(legal.iter().any(|m| m.get("shows").is_none()));
+    assert!(legal.iter().any(|m| m.get("shows").is_some()));
+    let wire_at = |s: &Value, m: &Value| {
+        let at = &m["own"];
+        s["view"]["stands"][at["stand"].as_u64().unwrap() as usize]
+            [at["slot"].as_u64().unwrap() as usize]["wire"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let number = |key: &str| key.strip_prefix("number:").unwrap().parse::<i32>().unwrap();
+
+    // A value two steps away, an unknown key and a value in no-one's reach.
+    let m0 = legal[0].clone();
+    let own_key = wire_at(&first, &m0);
+    let far = if number(&own_key) <= 10 {
+        format!("number:{}", number(&own_key) + 2)
+    } else {
+        format!("number:{}", number(&own_key) - 2)
+    };
+    for (shows, code) in [(far.as_str(), "illegal_move"), ("number:99", "bad_request")] {
+        let mut mv = m0.clone();
+        mv["shows"] = json!(shows);
+        send(&mut a, json!({"type": "act", "move": mv})).await;
+        assert_eq!(recv_type(&mut a, "error").await["code"], code, "{shows}");
+    }
+    // Showing the wire's own value is the plain mark, but nobody can tell it
+    // was a true one: the token is not `exact` under this rule.
+    let mut mv = m0.clone();
+    mv["shows"] = json!(own_key);
+    send(&mut a, json!({"type": "act", "move": mv})).await;
+    let at = &m0["own"];
+    let (st, sl) = (
+        at["stand"].as_u64().unwrap() as usize,
+        at["slot"].as_u64().unwrap() as usize,
+    );
+    let sa = state_from(&mut a, 1).await;
+    assert_eq!(
+        sa["view"]["stands"][st][sl]["mark"],
+        json!({"wire": own_key, "exact": false})
+    );
+
+    // Seat 1 shows another value: its wire stays hidden from seat 0.
+    let sb = state_from(&mut b, 1).await;
+    let m1 = sb["legal"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m.get("shows").is_some())
+        .unwrap()
+        .clone();
+    let real = wire_at(&sb, &m1);
+    assert_ne!(m1["shows"], json!(real));
+    assert_eq!(
+        (number(m1["shows"].as_str().unwrap()) - number(&real)).abs(),
+        1
+    );
+    send(&mut b, json!({"type": "act", "move": m1.clone()})).await;
+    let sa = state_from(&mut a, 2).await;
+    let sb = state_from(&mut b, 2).await;
+    let at = &m1["own"];
+    let (st, sl) = (
+        at["stand"].as_u64().unwrap() as usize,
+        at["slot"].as_u64().unwrap() as usize,
+    );
+    let expected = json!({"wire": m1["shows"], "exact": false});
+    for s in [&sa, &sb] {
+        assert_eq!(s["view"]["stands"][st][sl]["state"], "marked");
+        assert_eq!(s["view"]["stands"][st][sl]["mark"], expected);
+    }
+    assert!(
+        sa["view"]["stands"][st][sl]["wire"].is_null(),
+        "hidden from seat 0"
+    );
+    assert_eq!(
+        sb["view"]["stands"][st][sl]["wire"],
+        json!(real),
+        "the owner knows"
+    );
+    let shared = state.room(&code).unwrap();
+    let room = lock(&shared);
+    assert_no_leak(&sa, 0, &room);
+    assert_no_leak(&sb, 1, &room);
+}
+
+#[tokio::test]
+async fn the_state_carries_the_progress_track_and_the_helper_cards() {
+    let (state, addr) = spawn_server(Duration::ZERO).await;
+    let code = create_room(
+        &state,
+        json!({"game": "wire-coop", "seats": 3, "bots": [1, 2], "config": {
+            "mission": "example-hazard", "seed": 3}}),
+    )
+    .await;
+    let mut ws = join(addr, &code, "Ala").await;
+    send(&mut ws, json!({"type": "start"})).await;
+    let first = state_from(&mut ws, 0).await;
+    let track = &first["view"]["track"];
+    // Every value from 1 to 12: how many wires of it are in play, how many cut.
+    let numbers = track["numbers"].as_array().unwrap();
+    assert_eq!(numbers.len(), 12);
+    for (i, n) in numbers.iter().enumerate() {
+        assert_eq!(*n, json!({"value": i + 1, "total": 4, "cut": 0}));
+    }
+    // The special wires with their sort positions between the numbers.
+    assert_eq!(
+        track["specials"],
+        json!([
+            {"wire": "hazard:3.5", "kind": "hazard", "pos": 3.5, "total": 1,
+             "cut": 0, "revealed": 0, "ends_game_on_cut": true},
+            {"wire": "hazard:8.5", "kind": "hazard", "pos": 8.5, "total": 1,
+             "cut": 0, "revealed": 0, "ends_game_on_cut": true},
+        ])
+    );
+    // One helper card per seat, all unused (front side up).
+    let helpers = first["view"]["helpers"].as_array().unwrap();
+    assert_eq!(helpers.len(), 3);
+    for (seat, h) in helpers.iter().enumerate() {
+        assert_eq!(h["seat"], seat);
+        assert_eq!((&h["used"], &h["side"]), (&json!(false), &json!("front")));
+    }
+    assert_eq!(first["view"]["rules"]["mark_value"], "exact");
 }
