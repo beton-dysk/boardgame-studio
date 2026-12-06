@@ -1046,9 +1046,11 @@ impl WireCoop {
                 if !matches!(self.card_effect(card)?, Effect::SwapWires {}) {
                     return bad("that card does not swap wires");
                 }
-                if self.owners[a.stand] == self.owners[b.stand]
-                    || !self.is_hidden(a)
+                // Check the wires first: `is_hidden` also rejects stands that
+                // do not exist, so the owner lookups below cannot go out of range.
+                if !self.is_hidden(a)
                     || !self.is_hidden(b)
+                    || self.owners[a.stand] == self.owners[b.stand]
                 {
                     return bad("swap needs face-down wires of two different seats");
                 }
