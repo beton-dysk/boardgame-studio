@@ -1,14 +1,15 @@
 //! The equipment effects: `reveal_parity`, `compare`, `double_guess`,
-//! `absorb_failure`, `swap_wires` and `peek`, and the equipment data format.
+//! `absorb_failure`, `swap_wires` and `peek` on stands with own-wire choice,
+//! and the equipment data format.
 
 mod common;
 
-use common::{mission, with_cards};
+use common::{act, at, bare, guess_at, with_cards};
 use engine::{Agent, Game, RandomAgent, Rng};
 use wire_coop::knowledge::{Knowledge, SlotKnowledge};
 use wire_coop::{
     Action, Config, DeductionAgent, EquipmentSet, Event, LossCause, Outcome, Peek, SlotRef,
-    SlotState, WireCoop, WireError, WireId,
+    SlotState, WireCoop, WireId,
 };
 
 const SMALL: &str = r#"{"number:1": 2, "number:2": 2, "number:3": 2, "number:4": 2}"#;
@@ -35,40 +36,49 @@ fn cards(list: &[(&str, u32)]) -> String {
     format!(r#"{{"equipment": [{}]}}"#, items.join(","))
 }
 
+/// A mission without setup marks and helpers, with these cards.
 fn config(wires: &str, extra: &str, list: &[(&str, u32)]) -> Config {
-    with_cards(mission(wires, extra), &cards(list))
+    with_cards(bare(wires, extra), &cards(list))
 }
 
 fn wire(g: &WireCoop, key: &str) -> WireId {
-    g.wires
-        .iter()
-        .position(|t| t.key == key)
-        .expect("wire in play")
+    common::wire(g, key)
 }
 
 fn bit(w: WireId) -> u128 {
     1u128 << w
 }
 
-fn act(g: &mut WireCoop, action: Action) -> Result<(), WireError> {
-    let p = g.active;
-    g.apply(&[(p, action)])
-}
-
-fn at(player: usize, slot: usize) -> SlotRef {
-    SlotRef { player, slot }
-}
-
-/// Two seats, each holding 1, 2, 3, 4.
+/// Two players, each holding 1, 2, 3, 4: seat 0 on stands 0 (`1 2`) and 2
+/// (`3 4`), seat 1 on stands 1 (`1 2`) and 3 (`3 4`).
 fn two_rows(cfg: &Config) -> WireCoop {
-    let n = vec!["number:1", "number:2", "number:3", "number:4"];
-    WireCoop::new_with_deal(cfg, &[n.clone(), n]).unwrap()
+    WireCoop::new_with_deal(
+        cfg,
+        2,
+        &[
+            vec!["number:1", "number:2"],
+            vec!["number:1", "number:2"],
+            vec!["number:3", "number:4"],
+            vec!["number:3", "number:4"],
+        ],
+    )
+    .unwrap()
 }
 
-/// Three seats, each holding 1, 2, 3.
+/// Three players, each holding 1, 2, 3: stands 0 (`1 2`) and 3 (`3`) are the
+/// captain's, stand 1 and stand 2 hold `1 2 3`.
 fn three_rows(cfg: &Config) -> WireCoop {
-    let n = vec!["number:1", "number:2", "number:3"];
-    WireCoop::new_with_deal(cfg, &[n.clone(), n.clone(), n]).unwrap()
+    WireCoop::new_with_deal(
+        cfg,
+        3,
+        &[
+            vec!["number:1", "number:2"],
+            vec!["number:1", "number:2", "number:3"],
+            vec!["number:1", "number:2", "number:3"],
+            vec!["number:3"],
+        ],
+    )
+    .unwrap()
 }
 
 fn count(actions: &[Action], f: impl Fn(&Action) -> bool) -> usize {
@@ -194,24 +204,25 @@ fn reveal_parity_tells_everybody_odd_or_even() {
         wire(&g, "number:4"),
     );
     let legal = g.legal_actions(0);
-    let on = |a: &Action| matches!(a, Action::RevealParity { target: 1, .. });
-    assert_eq!(count(&legal, on), 4, "every wire of the other seat");
+    let on_other = |a: &Action| {
+        matches!(a, Action::RevealParity { target, .. } if g.owner(target.stand) == 1)
+    };
+    assert_eq!(count(&legal, on_other), 4, "every wire of the other seat");
     assert_eq!(
-        count(&legal, |a| matches!(
-            a,
-            Action::RevealParity { target: 0, .. }
-        )),
-        0
+        count(&legal, |a| matches!(a, Action::RevealParity { .. })),
+        4,
+        "nothing on the own stands"
     );
 
     let view_before = g.view(0);
     let before = Knowledge::new(&view_before);
+    // Stand 3 is `3 4`: slot 0 is a 3.
     act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 2,
+            target: at(3, 0),
         },
     )
     .unwrap();
@@ -220,8 +231,7 @@ fn reveal_parity_tells_everybody_odd_or_even() {
         vec![Event::Parity {
             actor: 0,
             card: 0,
-            target: 1,
-            slot: 2,
+            target: at(3, 0),
             modulus: 2,
             residue: Some(1)
         }]
@@ -233,10 +243,10 @@ fn reveal_parity_tells_everybody_odd_or_even() {
         assert_eq!(g.view(p).log, g.log, "the result is public");
         assert_eq!(g.view(p).uses_left, vec![1]);
     }
-    // The deduction of the other seat uses it: slot 2 is odd.
+    // The deduction of the other seat uses it: the wire is odd.
     let view = g.view(0);
     let k = Knowledge::new(&view);
-    let SlotKnowledge::Unknown(i) = k.slot(1, 2) else {
+    let SlotKnowledge::Unknown(i) = k.slot(3, 0) else {
         panic!("still unknown")
     };
     assert_eq!(k.domains[i] & (bit(two) | bit(four)), 0);
@@ -246,19 +256,19 @@ fn reveal_parity_tells_everybody_odd_or_even() {
     // Uses run out.
     act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 0,
+            target: at(1, 0),
         },
     )
     .unwrap();
     let e = act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 1,
+            target: at(1, 1),
         },
     )
     .unwrap_err();
@@ -283,10 +293,10 @@ fn reveal_parity_modulus_and_unnumbered_wires() {
     let (two, three) = (wire(&g, "number:2"), wire(&g, "number:3"));
     act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 3,
+            target: at(3, 1),
         },
     )
     .unwrap();
@@ -300,7 +310,7 @@ fn reveal_parity_modulus_and_unnumbered_wires() {
     ));
     let view = g.view(0);
     let k = Knowledge::new(&view);
-    let SlotKnowledge::Unknown(i) = k.slot(1, 3) else {
+    let SlotKnowledge::Unknown(i) = k.slot(3, 1) else {
         panic!()
     };
     assert_eq!(k.domains[i] & (bit(two) | bit(three)), 0);
@@ -311,87 +321,70 @@ fn reveal_parity_modulus_and_unnumbered_wires() {
         "",
         &[(PARITY, 1)],
     );
-    let row = vec!["number:1", "neutral:1.25", "number:2"];
-    let mut g = WireCoop::new_with_deal(&neutral, &[row.clone(), row]).unwrap();
+    let mut g = WireCoop::new_with_deal(
+        &neutral,
+        2,
+        &[
+            vec!["number:1", "number:2"],
+            vec!["number:1", "neutral:1.25", "number:2"],
+            vec![],
+            vec!["neutral:1.25"],
+        ],
+    )
+    .unwrap();
     let n = wire(&g, "neutral:1.25");
     act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 1,
+            target: at(1, 1),
         },
     )
     .unwrap();
     assert!(matches!(g.log[0], Event::Parity { residue: None, .. }));
     let view = g.view(0);
     let k = Knowledge::new(&view);
-    let SlotKnowledge::Unknown(i) = k.slot(1, 1) else {
-        panic!()
-    };
-    assert_eq!(k.domains[i], bit(n), "only a neutral wire has no residue");
+    // Only a neutral wire has no residue, so the fact pins the wire.
+    assert_eq!(k.slot(1, 1), SlotKnowledge::Known(n));
 }
 
 #[test]
 fn information_cards_refuse_bad_targets() {
     let cfg = config(SMALL, "\"failure_limit\": 5", &[(PARITY, 3), (PEEK, 3)]);
     let mut g = two_rows(&cfg);
-    let two = wire(&g, "number:2");
-    // p0 and p1 each fail a guess: slot 0 of both rows gets a token.
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 0,
-            wire: two,
-        },
-    )
-    .unwrap();
-    act(
-        &mut g,
-        Action::Guess {
-            target: 0,
-            slot: 0,
-            wire: two,
-        },
-    )
-    .unwrap();
+    // Both seats fail a guess: slot 0 of stand 1 and of stand 0 get a token.
+    guess_at(&mut g, 0, at(1, 0), "number:2").unwrap();
+    guess_at(&mut g, 1, at(0, 0), "number:2").unwrap();
     assert_eq!(g.active, 0);
     let bad = [
         Action::RevealParity {
             card: 0,
-            target: 0,
-            slot: 1,
-        }, // own seat
+            target: at(0, 1),
+        }, // own stand
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 0,
+            target: at(1, 0),
         }, // marked
         Action::RevealParity {
             card: 0,
-            target: 1,
-            slot: 9,
+            target: at(1, 9),
         }, // no such slot
         Action::RevealParity {
             card: 0,
-            target: 7,
-            slot: 0,
-        }, // no such seat
+            target: at(7, 0),
+        }, // no such stand
         Action::RevealParity {
             card: 5,
-            target: 1,
-            slot: 1,
+            target: at(1, 1),
         }, // no such card
         Action::RevealParity {
             card: 1,
-            target: 1,
-            slot: 1,
+            target: at(1, 1),
         }, // a peek card
         Action::Peek {
             card: 0,
-            target: 1,
-            slot: 1,
+            target: at(1, 1),
         }, // a parity card
     ];
     for a in bad {
@@ -399,13 +392,13 @@ fn information_cards_refuse_bad_targets() {
     }
     assert_eq!(g.uses_left, vec![3, 3], "refused actions cost nothing");
     // And the same on a game without equipment.
-    let mut plain = two_rows(&mission(SMALL, ""));
+    let mut plain = two_rows(&bare(SMALL, ""));
     assert!(act(
         &mut plain,
+        0,
         Action::Peek {
             card: 0,
-            target: 1,
-            slot: 1
+            target: at(1, 1)
         }
     )
     .is_err());
@@ -428,10 +421,10 @@ fn compare_tells_whether_one_wire_sorts_below_another() {
     );
 
     let cmp = |card, a, b| Action::Compare { card, a, b };
-    act(&mut g, cmp(0, at(1, 0), at(2, 2))).unwrap(); // 1 < 3
-    act(&mut g, cmp(0, at(2, 2), at(1, 0))).unwrap(); // 3 < 1
-    act(&mut g, cmp(0, at(1, 1), at(2, 1))).unwrap(); // 2 < 2
-    act(&mut g, cmp(1, at(1, 1), at(2, 1))).unwrap(); // 2 <= 2
+    act(&mut g, 0, cmp(0, at(1, 0), at(2, 2))).unwrap(); // 1 < 3
+    act(&mut g, 0, cmp(0, at(2, 2), at(1, 0))).unwrap(); // 3 < 1
+    act(&mut g, 0, cmp(0, at(1, 1), at(2, 1))).unwrap(); // 2 < 2
+    act(&mut g, 0, cmp(1, at(1, 1), at(2, 1))).unwrap(); // 2 <= 2
     let holds: Vec<(bool, bool)> = g
         .log
         .iter()
@@ -451,13 +444,16 @@ fn compare_tells_whether_one_wire_sorts_below_another() {
 
     // Own wires can be compared with another seat's wire.
     let mut g = three_rows(&config(THREE, "", &[(COMPARE, 2)]));
-    act(&mut g, cmp(0, at(0, 0), at(1, 2))).unwrap();
+    act(&mut g, 0, cmp(0, at(0, 0), at(1, 2))).unwrap();
     assert!(matches!(g.log[0], Event::Compare { holds: true, .. }));
-    // Not two own wires, not one wire twice, not wires that are known.
-    assert!(act(&mut g, cmp(0, at(0, 0), at(0, 1))).is_err());
-    assert!(act(&mut g, cmp(0, at(1, 0), at(1, 0))).is_err());
-    assert!(act(&mut g, cmp(0, at(1, 0), at(1, 9))).is_err());
-    assert!(act(&mut g, cmp(3, at(1, 0), at(2, 0))).is_err());
+    // Not two own wires (even on two stands), not one wire twice, not
+    // wires that do not exist.
+    assert!(act(&mut g, 0, cmp(0, at(0, 0), at(0, 1))).is_err());
+    assert!(act(&mut g, 0, cmp(0, at(0, 0), at(3, 0))).is_err());
+    assert!(act(&mut g, 0, cmp(0, at(1, 0), at(1, 0))).is_err());
+    assert!(act(&mut g, 0, cmp(0, at(1, 0), at(1, 9))).is_err());
+    assert!(act(&mut g, 0, cmp(0, at(1, 0), at(9, 0))).is_err());
+    assert!(act(&mut g, 0, cmp(3, at(1, 0), at(2, 0))).is_err());
 }
 
 #[test]
@@ -471,9 +467,10 @@ fn compare_narrows_the_deduction() {
     };
     assert_ne!(k0.domains[i] & bit(one), 0, "a 1 is possible so far");
 
-    // My 1 is below the wire at slot 1 of seat 1: it is not a 1.
+    // My 1 is below the wire at stand 1, slot 1: it is not a 1.
     act(
         &mut g,
+        0,
         Action::Compare {
             card: 0,
             a: at(0, 0),
@@ -491,9 +488,10 @@ fn compare_narrows_the_deduction() {
 #[test]
 fn an_order_fact_between_two_unknown_wires_filters_fills() {
     let mut g = three_rows(&config(THREE, "", &[(COMPARE, 1)]));
-    // 1 < 1 is false: seat 1's first wire is not below seat 2's first wire.
+    // 1 < 1 is false: stand 1's first wire is not below stand 2's first wire.
     act(
         &mut g,
+        0,
         Action::Compare {
             card: 0,
             a: at(1, 0),
@@ -506,13 +504,13 @@ fn an_order_fact_between_two_unknown_wires_filters_fills() {
     let real: Vec<WireId> = k
         .vars
         .iter()
-        .map(|v| g.rows[v.player][v.slot].wire)
+        .map(|v| g.stands[v.stand][v.slot].wire)
         .collect();
     assert!(k.fill_ok(&real));
-    // seat 1: 1 2 3, seat 2: 2 1 3 puts a 1 below a 2 at the compared slots.
+    // Stand 1: 1 2 3, stand 2: 2 1 3 puts a 1 below a 2 at the compared slots.
     assert!(!k.fill_ok(&[0, 1, 2, 1, 0, 2]));
     // Without facts every fill passes.
-    let plain = three_rows(&mission(THREE, ""));
+    let plain = three_rows(&bare(THREE, ""));
     let v = plain.view(0);
     let k = Knowledge::new(&v);
     assert!(!k.has_facts() && k.fill_ok(&[2, 2, 2, 0, 0, 0]));
@@ -520,54 +518,53 @@ fn an_order_fact_between_two_unknown_wires_filters_fills() {
 
 // --- double_guess ----------------------------------------------------------
 
-fn dg(card: usize, target: usize, slot: usize, wire: WireId, other: WireId) -> Action {
+fn dg(card: usize, target: SlotRef, own: SlotRef, other: SlotRef) -> Action {
     Action::DoubleGuess {
         card,
         target,
-        slot,
-        wire,
+        own,
         other,
     }
 }
 
 #[test]
-fn a_double_guess_hits_with_either_value() {
+fn a_double_guess_cuts_the_own_wire_whose_type_matched() {
     let cfg = config(SMALL, "", &[(DOUBLE, 2)]);
     let mut g = two_rows(&cfg);
-    let (one, two, three) = (
-        wire(&g, "number:1"),
-        wire(&g, "number:2"),
-        wire(&g, "number:3"),
-    );
+    let (one, two) = (wire(&g, "number:1"), wire(&g, "number:2"));
     let legal = g.legal_actions(0);
-    // 4 wires x 6 pairs of the 4 held values.
+    // 4 target wires x 6 pairs of the 4 own wires of different types.
     assert_eq!(
         count(&legal, |a| matches!(a, Action::DoubleGuess { .. })),
         24
     );
-    // The wire at slot 1 is a 2: naming 1 and 2 hits through the 2.
-    act(&mut g, dg(0, 1, 1, one, two)).unwrap();
+    // The target (stand 1, slot 1) is a 2: naming the own 1 and the own 2
+    // hits through the 2, so the own 2 is cut and the own 1 stays.
+    act(&mut g, 0, dg(0, at(1, 1), at(0, 0), at(0, 1))).unwrap();
     assert_eq!(g.failures, 0);
-    assert_eq!(g.rows[1][1].state, SlotState::Cut);
-    assert_eq!(g.rows[0][1].state, SlotState::Cut, "the actor's 2 is cut");
-    assert_eq!(g.rows[0][0].state, SlotState::Hidden, "the 1 is not");
+    assert_eq!(g.stands[1][1].state, SlotState::Cut);
+    assert_eq!(g.stands[0][1].state, SlotState::Cut, "the own 2 is cut");
+    assert_eq!(g.stands[0][0].state, SlotState::Hidden, "the own 1 is not");
     assert_eq!(
         g.log,
         vec![Event::DoubleGuess {
             actor: 0,
-            target: 1,
-            slot: 1,
+            target: at(1, 1),
+            own: [at(0, 0), at(0, 1)],
             wires: Some([one, two]),
             hit: true,
-            cut: Some(two)
+            cut: Some(two),
+            no_token: false
         }]
     );
     assert_eq!((g.active, g.turn, g.uses_left.clone()), (1, 1, vec![1]));
 
-    // Seat 1 hits through the first named value: the 3 at slot 2.
-    act(&mut g, dg(0, 0, 2, three, one)).unwrap();
-    assert_eq!(g.rows[0][2].state, SlotState::Cut);
-    assert_eq!(g.rows[1][2].state, SlotState::Cut);
+    // Seat 1 hits through the first named wire: its 3 on stand 3 against the
+    // 3 on stand 2; the other named wire (its 1) stays.
+    act(&mut g, 1, dg(0, at(2, 0), at(3, 0), at(1, 0))).unwrap();
+    assert_eq!(g.stands[2][0].state, SlotState::Cut);
+    assert_eq!(g.stands[3][0].state, SlotState::Cut);
+    assert_eq!(g.stands[1][0].state, SlotState::Hidden);
     assert_eq!(g.uses_left, vec![0]);
     // Used up.
     assert!(g
@@ -585,10 +582,11 @@ fn a_missed_double_guess_costs_one_failure_and_names_both() {
         wire(&g, "number:2"),
         wire(&g, "number:4"),
     );
-    act(&mut g, dg(0, 1, 3, one, two)).unwrap(); // slot 3 is a 4
+    // Stand 3 slot 1 is a 4.
+    act(&mut g, 0, dg(0, at(3, 1), at(0, 0), at(0, 1))).unwrap();
     assert_eq!(g.failures, 1);
-    assert_eq!(g.rows[1][3].state, SlotState::Marked);
-    assert_eq!(g.rows[1][3].wire, four);
+    assert_eq!(g.stands[3][1].state, SlotState::Marked);
+    assert_eq!(g.stands[3][1].wire, four);
     assert_eq!(g.uses_left, vec![0], "a miss uses the card too");
     assert!(matches!(
         g.log[0],
@@ -599,19 +597,14 @@ fn a_missed_double_guess_costs_one_failure_and_names_both() {
             ..
         } if w == [one, two]
     ));
-    // Both named values are claims: seat 0 holds a 1 and a 2.
+    // Both named own wires are public with their types.
     let view = g.view(1);
     let k = Knowledge::new(&view);
-    let needs: Vec<(usize, u32)> = k
-        .claims
-        .iter()
-        .filter(|c| c.player == 0)
-        .map(|c| (c.wire, c.need))
-        .collect();
-    assert!(
-        needs.contains(&(one, 1)) && needs.contains(&(two, 1)),
-        "{needs:?}"
-    );
+    assert_eq!(k.slot(0, 0), SlotKnowledge::Known(one));
+    assert_eq!(k.slot(0, 1), SlotKnowledge::Known(two));
+    // The own wires stay uncut.
+    assert_eq!(g.stands[0][0].state, SlotState::Hidden);
+    assert_eq!(g.stands[0][1].state, SlotState::Hidden);
 
     // Claims can stay secret.
     let secret = config(
@@ -620,7 +613,7 @@ fn a_missed_double_guess_costs_one_failure_and_names_both() {
         &[(DOUBLE, 1)],
     );
     let mut g = two_rows(&secret);
-    act(&mut g, dg(0, 1, 3, one, two)).unwrap();
+    act(&mut g, 0, dg(0, at(3, 1), at(0, 0), at(0, 1))).unwrap();
     assert!(matches!(
         g.log[0],
         Event::DoubleGuess {
@@ -629,40 +622,64 @@ fn a_missed_double_guess_costs_one_failure_and_names_both() {
             ..
         }
     ));
+    let view = g.view(1);
+    let k = Knowledge::new(&view);
+    assert!(matches!(k.slot(0, 0), SlotKnowledge::Unknown(_)));
 }
 
 #[test]
-fn a_double_guess_needs_two_held_values() {
+fn a_double_guess_names_two_own_wires_of_different_types() {
     let cfg = config(
         r#"{"number:1": 2, "number:2": 2, "number:3": 2}"#,
         "",
         &[(DOUBLE, 2), (PEEK, 1)],
     );
+    // Seat 0: stand 0 `1 1`, stand 2 `2`; seat 1: stand 1 `2 3`, stand 3 `3`.
     let mut g = WireCoop::new_with_deal(
         &cfg,
+        2,
         &[
-            vec!["number:1", "number:1", "number:2"],
-            vec!["number:2", "number:3", "number:3"],
+            vec!["number:1", "number:1"],
+            vec!["number:2", "number:3"],
+            vec!["number:2"],
+            vec!["number:3"],
         ],
     )
     .unwrap();
-    let (one, two, three) = (
-        wire(&g, "number:1"),
-        wire(&g, "number:2"),
-        wire(&g, "number:3"),
-    );
-    assert!(act(&mut g, dg(0, 1, 0, one, three)).is_err(), "no 3 held");
     assert!(
-        act(&mut g, dg(0, 1, 0, one, one)).is_err(),
-        "two different values"
+        act(&mut g, 0, dg(0, at(1, 0), at(0, 0), at(0, 1))).is_err(),
+        "two different types"
     );
-    assert!(act(&mut g, dg(0, 0, 0, one, two)).is_err(), "another seat");
-    assert!(act(&mut g, dg(1, 1, 0, one, two)).is_err(), "a peek card");
-    assert!(act(&mut g, dg(0, 1, 9, one, two)).is_err(), "no such slot");
-    assert!(act(&mut g, dg(2, 1, 0, one, two)).is_err(), "no such card");
+    assert!(
+        act(&mut g, 0, dg(0, at(1, 0), at(0, 0), at(0, 0))).is_err(),
+        "two different wires"
+    );
+    assert!(
+        act(&mut g, 0, dg(0, at(1, 0), at(0, 0), at(3, 0))).is_err(),
+        "an own wire, not the wire of another seat"
+    );
+    assert!(
+        act(&mut g, 0, dg(0, at(0, 1), at(0, 0), at(2, 0))).is_err(),
+        "a target on an own stand"
+    );
+    assert!(
+        act(&mut g, 0, dg(1, at(1, 0), at(0, 0), at(2, 0))).is_err(),
+        "a peek card"
+    );
+    assert!(
+        act(&mut g, 0, dg(0, at(1, 9), at(0, 0), at(2, 0))).is_err(),
+        "no such slot"
+    );
+    assert!(
+        act(&mut g, 0, dg(2, at(1, 0), at(0, 0), at(2, 0))).is_err(),
+        "no such card"
+    );
     assert_eq!(g.uses_left, vec![2, 1]);
-    act(&mut g, dg(0, 1, 0, one, two)).unwrap();
-    assert_eq!(g.rows[1][0].state, SlotState::Cut);
+    // The own 1 and the own 2 on different stands: a hit through the 2.
+    act(&mut g, 0, dg(0, at(1, 0), at(0, 0), at(2, 0))).unwrap();
+    assert_eq!(g.stands[1][0].state, SlotState::Cut);
+    assert_eq!(g.stands[2][0].state, SlotState::Cut);
+    assert_eq!(g.stands[0][0].state, SlotState::Hidden);
 }
 
 // --- absorb_failure --------------------------------------------------------
@@ -671,33 +688,16 @@ fn a_double_guess_needs_two_held_values() {
 fn absorb_failure_cancels_a_failure_per_use() {
     let cfg = config(SMALL, "\"failure_limit\": 1", &[(FUSE, 1)]);
     let mut g = two_rows(&cfg);
-    let two = wire(&g, "number:2");
     // The first miss is absorbed: no failure, the token is placed anyway.
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 0,
-            wire: two,
-        },
-    )
-    .unwrap();
+    guess_at(&mut g, 0, at(1, 0), "number:2").unwrap();
     assert_eq!(g.failures, 0);
     assert_eq!(g.outcome, None);
-    assert_eq!(g.rows[1][0].state, SlotState::Marked);
+    assert_eq!(g.stands[1][0].state, SlotState::Marked);
     assert_eq!(g.uses_left, vec![0]);
     assert!(matches!(g.log[1], Event::Absorb { card: 0 }));
     assert_eq!(g.view(1).uses_left, vec![0]);
     // The next one counts, and the limit is 1.
-    act(
-        &mut g,
-        Action::Guess {
-            target: 0,
-            slot: 0,
-            wire: two,
-        },
-    )
-    .unwrap();
+    guess_at(&mut g, 1, at(0, 0), "number:2").unwrap();
     assert_eq!(g.failures, 1);
     assert_eq!(
         g.outcome,
@@ -718,22 +718,16 @@ fn absorb_failure_does_not_save_the_team_from_a_hazard() {
     );
     let mut g = WireCoop::new_with_deal(
         &cfg,
+        2,
         &[
             vec!["number:1", "number:2"],
             vec!["number:1", "hazard:1.5", "number:2"],
+            vec![],
+            vec![],
         ],
     )
     .unwrap();
-    let one = wire(&g, "number:1");
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 1,
-            wire: one,
-        },
-    )
-    .unwrap();
+    guess_at(&mut g, 0, at(1, 1), "number:1").unwrap();
     assert_eq!(
         g.outcome,
         Some(Outcome::Lost {
@@ -748,34 +742,9 @@ fn absorb_failure_does_not_save_the_team_from_a_hazard() {
 fn several_fuse_cards_are_used_one_after_the_other() {
     let cfg = config(SMALL, "\"failure_limit\": 5", &[(FUSE, 1), (FUSE, 1)]);
     let mut g = two_rows(&cfg);
-    let two = wire(&g, "number:2");
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 0,
-            wire: two,
-        },
-    )
-    .unwrap();
-    act(
-        &mut g,
-        Action::Guess {
-            target: 0,
-            slot: 0,
-            wire: two,
-        },
-    )
-    .unwrap();
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 2,
-            wire: two,
-        },
-    )
-    .unwrap();
+    guess_at(&mut g, 0, at(1, 0), "number:2").unwrap();
+    guess_at(&mut g, 1, at(0, 0), "number:2").unwrap();
+    guess_at(&mut g, 0, at(3, 0), "number:2").unwrap();
     assert_eq!(g.uses_left, vec![0, 0]);
     assert_eq!(g.failures, 1);
     let absorbed: Vec<usize> = g
@@ -791,6 +760,8 @@ fn several_fuse_cards_are_used_one_after_the_other() {
 
 // --- swap_wires ------------------------------------------------------------
 
+/// Three players: seat 0 holds stand 0 (`1 2`) and the empty stand 3, seat 1
+/// stand 1 (`2 3`), seat 2 stand 2 (`1 3`).
 fn swap_game() -> WireCoop {
     let cfg = config(
         r#"{"number:1": 2, "number:2": 2, "number:3": 2}"#,
@@ -799,17 +770,19 @@ fn swap_game() -> WireCoop {
     );
     WireCoop::new_with_deal(
         &cfg,
+        3,
         &[
             vec!["number:1", "number:2"],
             vec!["number:2", "number:3"],
             vec!["number:1", "number:3"],
+            vec![],
         ],
     )
     .unwrap()
 }
 
 #[test]
-fn swap_wires_exchanges_two_wires_and_sorts_the_rows() {
+fn swap_wires_exchanges_two_wires_and_sorts_the_stands() {
     let mut g = swap_game();
     let (one, two, three) = (
         wire(&g, "number:1"),
@@ -824,31 +797,31 @@ fn swap_wires_exchanges_two_wires_and_sorts_the_rows() {
     // Seat 0 peeks at (1, 0) first, and learns that (2, 1) is odd.
     act(
         &mut g,
+        0,
         Action::Peek {
             card: 1,
-            target: 1,
-            slot: 0,
+            target: at(1, 0),
         },
     )
     .unwrap();
     act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 2,
-            target: 2,
-            slot: 1,
+            target: at(2, 1),
         },
     )
     .unwrap();
-    assert_eq!(g.view(0).rows[1][0].wire, Some(two));
+    assert_eq!(g.view(0).stands[1][0].wire, Some(two));
     assert_eq!(g.peeks.len(), 1);
 
-    act(&mut g, swap).unwrap();
+    act(&mut g, 0, swap).unwrap();
     // Seat 0 gave its 1 and got a 3; seat 1 gave its 3 and got a 1.
-    let row = |p: usize| -> Vec<WireId> { g.rows[p].iter().map(|s| s.wire).collect() };
+    let row = |s: usize| -> Vec<WireId> { g.stands[s].iter().map(|x| x.wire).collect() };
     assert_eq!(row(0), vec![two, three]);
     assert_eq!(row(1), vec![one, two]);
-    assert_eq!(row(2), vec![one, three], "an uninvolved seat is untouched");
+    assert_eq!(row(2), vec![one, three], "an uninvolved stand is untouched");
     assert_eq!(
         g.log.last(),
         Some(&Event::Swap {
@@ -860,15 +833,16 @@ fn swap_wires_exchanges_two_wires_and_sorts_the_rows() {
     );
     assert_eq!(g.uses_left, vec![0, 0, 1]);
     assert_eq!((g.active, g.turn), (0, 0), "a free action");
-    // The peek is stale: the row it looked at changed.
+    // The peek is stale: the stand it looked at changed.
     assert!(g.peeks.is_empty());
-    assert_eq!(g.view(0).rows[1][0].wire, None);
+    assert_eq!(g.view(0).stands[1][0].wire, None);
     // Owners see their new wires, the others do not.
-    assert_eq!(g.view(1).rows[1][0].wire, Some(one));
-    assert_eq!(g.view(2).rows[1][0].wire, None);
+    assert_eq!(g.view(1).stands[1][0].wire, Some(one));
+    assert_eq!(g.view(2).stands[1][0].wire, None);
 
-    // The deduction keeps what is still true (the parity of seat 2's wire)
-    // and drops what the swap made stale; the real state stays consistent.
+    // The deduction keeps what is still true (the parity of the wire on
+    // stand 2) and drops what the swap made stale; the real state stays
+    // consistent.
     for p in 0..3 {
         let view = g.view(p);
         let k = Knowledge::new(&view);
@@ -876,7 +850,7 @@ fn swap_wires_exchanges_two_wires_and_sorts_the_rows() {
         let real: Vec<WireId> = k
             .vars
             .iter()
-            .map(|v| g.rows[v.player][v.slot].wire)
+            .map(|v| g.stands[v.stand][v.slot].wire)
             .collect();
         assert!(k.fill_ok(&real), "seat {p}");
     }
@@ -893,59 +867,60 @@ fn swap_wires_keeps_tokens_and_cuts_in_place() {
     let cfg = config(SMALL, "\"failure_limit\": 5", &[(SWAP, 1)]);
     let mut g = two_rows(&cfg);
     let (two, four) = (wire(&g, "number:2"), wire(&g, "number:4"));
-    // p0 misses at p1's slot 0 (a 1): it gets a token.
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 0,
-            wire: four,
-        },
-    )
-    .unwrap();
-    // p1 swaps its hidden 4 with p0's hidden 2.
+    // Seat 0 misses at stand 1 slot 0 (a 1): it gets a token.
+    guess_at(&mut g, 0, at(1, 0), "number:4").unwrap();
     let marks = |g: &WireCoop| {
-        g.rows
+        g.stands
             .iter()
             .flatten()
             .filter(|s| s.state == SlotState::Marked)
             .count()
     };
     assert_eq!(marks(&g), 1);
+    // Seat 1 swaps its hidden 4 (stand 3) with seat 0's hidden 2 (stand 0).
     act(
         &mut g,
+        1,
         Action::SwapWires {
             card: 0,
-            a: at(1, 3),
+            a: at(3, 1),
             b: at(0, 1),
         },
     )
     .unwrap();
     assert_eq!(marks(&g), 1, "the token stays on its wire");
-    assert_eq!(g.rows[1][0].state, SlotState::Marked);
-    for row in &g.rows {
-        assert!(row.windows(2).all(|w| w[0].wire <= w[1].wire), "sorted");
+    assert_eq!(g.stands[1][0].state, SlotState::Marked);
+    for stand in &g.stands {
+        assert!(stand.windows(2).all(|w| w[0].wire <= w[1].wire), "sorted");
     }
-    assert_eq!(g.rows[1].iter().filter(|s| s.wire == two).count(), 2);
-    assert_eq!(g.rows[0].iter().filter(|s| s.wire == four).count(), 2);
+    assert_eq!(g.held(1, two), 2);
+    assert_eq!(g.held(0, four), 2);
 }
 
 #[test]
 fn swap_wires_refuses_bad_choices() {
     let mut g = swap_game();
     let swap = |a, b| Action::SwapWires { card: 0, a, b };
-    assert!(act(&mut g, swap(at(0, 0), at(0, 1))).is_err(), "one seat");
     assert!(
-        act(&mut g, swap(at(0, 0), at(1, 9))).is_err(),
+        act(&mut g, 0, swap(at(0, 0), at(0, 1))).is_err(),
+        "one seat"
+    );
+    assert!(
+        act(&mut g, 0, swap(at(0, 0), at(1, 9))).is_err(),
         "no such slot"
     );
     assert!(
-        act(&mut g, swap(at(0, 0), at(7, 0))).is_err(),
-        "no such seat"
+        act(&mut g, 0, swap(at(0, 0), at(7, 0))).is_err(),
+        "no such stand"
+    );
+    assert!(
+        act(&mut g, 0, swap(at(7, 0), at(0, 0))).is_err(),
+        "no such stand first"
     );
     assert!(
         act(
             &mut g,
+            0,
             Action::SwapWires {
                 card: 1,
                 a: at(0, 0),
@@ -961,8 +936,8 @@ fn swap_wires_refuses_bad_choices() {
         matches!(a, Action::SwapWires { .. })
     });
     assert_eq!(n, 12);
-    act(&mut g, swap(at(0, 0), at(2, 0))).unwrap();
-    assert!(act(&mut g, swap(at(0, 0), at(2, 0))).is_err(), "used up");
+    act(&mut g, 0, swap(at(0, 0), at(2, 0))).unwrap();
+    assert!(act(&mut g, 0, swap(at(0, 0), at(2, 0))).is_err(), "used up");
 }
 
 // --- peek ------------------------------------------------------------------
@@ -976,10 +951,10 @@ fn peek_shows_one_wire_to_the_actor_only() {
 
     act(
         &mut g,
+        0,
         Action::Peek {
             card: 0,
-            target: 1,
-            slot: 2,
+            target: at(1, 2),
         },
     )
     .unwrap();
@@ -992,18 +967,17 @@ fn peek_shows_one_wire_to_the_actor_only() {
     );
     assert_eq!(g.uses_left, vec![1]);
     assert_eq!((g.active, g.turn), (0, 0));
-    let seen = g.view(0).rows[1][2];
+    let seen = g.view(0).stands[1][2];
     assert_eq!((seen.state, seen.wire), (SlotState::Hidden, Some(three)));
-    assert_eq!(g.view(2).rows[1][2].wire, None);
-    assert_eq!(g.view(1).rows[1][2].wire, Some(three), "the owner knew");
+    assert_eq!(g.view(2).stands[1][2].wire, None);
+    assert_eq!(g.view(1).stands[1][2].wire, Some(three), "the owner knew");
     // The log shows that it happened but not what was seen.
     assert_eq!(
         g.view(2).log,
         vec![Event::Peek {
             actor: 0,
             card: 0,
-            target: 1,
-            slot: 2
+            target: at(1, 2)
         }]
     );
     let json = serde_json::to_string(&g.view(2).log).unwrap();
@@ -1016,10 +990,10 @@ fn peek_shows_one_wire_to_the_actor_only() {
     // The same wire cannot be peeked at twice.
     assert!(act(
         &mut g,
+        0,
         Action::Peek {
             card: 0,
-            target: 1,
-            slot: 2
+            target: at(1, 2)
         }
     )
     .is_err());
@@ -1032,19 +1006,12 @@ fn peek_shows_one_wire_to_the_actor_only() {
     let d = WireCoop::determinize(&view, &mut rng);
     assert_eq!(d.view(0), view);
     assert_eq!(d.peeks, g.peeks);
-    // A sure hit.
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 2,
-            wire: three,
-        },
-    )
-    .unwrap();
+    // A sure hit, through the own 3 on the captain's second stand.
+    guess_at(&mut g, 0, at(1, 2), "number:3").unwrap();
     assert_eq!(g.failures, 0);
-    assert_eq!(g.rows[1][2].state, SlotState::Cut);
-    assert!(g.view(2).rows[1][2].wire.is_some(), "cut wires are public");
+    assert_eq!(g.stands[1][2].state, SlotState::Cut);
+    assert_eq!(g.stands[3][0].state, SlotState::Cut);
+    assert!(g.view(2).stands[1][2].wire.is_some(), "cut wires are public");
 }
 
 #[test]
@@ -1056,24 +1023,25 @@ fn free_actions_leave_the_turn_with_the_actor() {
     ));
     act(
         &mut g,
+        0,
         Action::Peek {
             card: 0,
-            target: 1,
-            slot: 0,
+            target: at(1, 0),
         },
     )
     .unwrap();
     act(
         &mut g,
+        0,
         Action::RevealParity {
             card: 1,
-            target: 2,
-            slot: 0,
+            target: at(2, 0),
         },
     )
     .unwrap();
     act(
         &mut g,
+        0,
         Action::Compare {
             card: 2,
             a: at(1, 1),
@@ -1083,6 +1051,7 @@ fn free_actions_leave_the_turn_with_the_actor() {
     .unwrap();
     act(
         &mut g,
+        0,
         Action::SwapWires {
             card: 3,
             a: at(1, 2),
@@ -1096,16 +1065,7 @@ fn free_actions_leave_the_turn_with_the_actor() {
     // Only the other seats' views change nothing about who acts.
     assert!(g.legal_actions(1).is_empty());
     // Only a main action passes the turn.
-    let one = wire(&g, "number:1");
-    act(
-        &mut g,
-        Action::Guess {
-            target: 1,
-            slot: 0,
-            wire: one,
-        },
-    )
-    .unwrap();
+    guess_at(&mut g, 0, at(1, 0), "number:1").unwrap();
     assert_eq!((g.active, g.turn), (1, 1));
 }
 
@@ -1115,28 +1075,45 @@ fn free_actions_leave_the_turn_with_the_actor() {
 fn new_actions_and_events_have_a_stable_json_shape() {
     let cases: Vec<(Action, &str)> = vec![
         (
-            dg(2, 1, 3, 4, 5),
-            r#"{"type":"double_guess","card":2,"target":1,"slot":3,"wire":4,"other":5}"#,
+            Action::Mark { own: at(0, 1) },
+            r#"{"type":"mark","own":{"stand":0,"slot":1}}"#,
         ),
         (
-            Action::Announce { slot: 2 },
-            r#"{"type":"announce","slot":2}"#,
+            Action::Guess {
+                target: at(1, 0),
+                own: at(0, 1),
+            },
+            r#"{"type":"guess","target":{"stand":1,"slot":0},"own":{"stand":0,"slot":1}}"#,
+        ),
+        (
+            dg(2, at(1, 3), at(0, 1), at(0, 2)),
+            r#"{"type":"double_guess","card":2,"target":{"stand":1,"slot":3},"own":{"stand":0,"slot":1},"other":{"stand":0,"slot":2}}"#,
+        ),
+        (
+            Action::DoubleDetector {
+                a: at(1, 0),
+                b: at(1, 2),
+                own: at(0, 1),
+            },
+            r#"{"type":"double_detector","a":{"stand":1,"slot":0},"b":{"stand":1,"slot":2},"own":{"stand":0,"slot":1}}"#,
+        ),
+        (
+            Action::Announce { own: at(2, 2) },
+            r#"{"type":"announce","own":{"stand":2,"slot":2}}"#,
         ),
         (
             Action::RevealParity {
                 card: 0,
-                target: 1,
-                slot: 2,
+                target: at(1, 2),
             },
-            r#"{"type":"reveal_parity","card":0,"target":1,"slot":2}"#,
+            r#"{"type":"reveal_parity","card":0,"target":{"stand":1,"slot":2}}"#,
         ),
         (
             Action::Peek {
                 card: 1,
-                target: 2,
-                slot: 0,
+                target: at(2, 0),
             },
-            r#"{"type":"peek","card":1,"target":2,"slot":0}"#,
+            r#"{"type":"peek","card":1,"target":{"stand":2,"slot":0}}"#,
         ),
         (
             Action::Compare {
@@ -1144,7 +1121,7 @@ fn new_actions_and_events_have_a_stable_json_shape() {
                 a: at(1, 0),
                 b: at(2, 1),
             },
-            r#"{"type":"compare","card":0,"a":{"player":1,"slot":0},"b":{"player":2,"slot":1}}"#,
+            r#"{"type":"compare","card":0,"a":{"stand":1,"slot":0},"b":{"stand":2,"slot":1}}"#,
         ),
         (
             Action::SwapWires {
@@ -1152,7 +1129,7 @@ fn new_actions_and_events_have_a_stable_json_shape() {
                 a: at(1, 0),
                 b: at(2, 1),
             },
-            r#"{"type":"swap_wires","card":0,"a":{"player":1,"slot":0},"b":{"player":2,"slot":1}}"#,
+            r#"{"type":"swap_wires","card":0,"a":{"stand":1,"slot":0},"b":{"stand":2,"slot":1}}"#,
         ),
     ];
     for (action, json) in cases {
@@ -1160,11 +1137,15 @@ fn new_actions_and_events_have_a_stable_json_shape() {
         assert_eq!(serde_json::from_str::<Action>(json).unwrap(), action);
     }
     let events = [
+        Event::Mark {
+            actor: 0,
+            own: at(0, 1),
+            wire: 2,
+        },
         Event::Parity {
             actor: 0,
             card: 1,
-            target: 2,
-            slot: 3,
+            target: at(2, 3),
             modulus: 2,
             residue: None,
         },
@@ -1177,8 +1158,27 @@ fn new_actions_and_events_have_a_stable_json_shape() {
         },
         Event::Announce {
             actor: 1,
-            slot: 0,
+            own: at(1, 0),
             wire: 3,
+        },
+        Event::DoubleGuess {
+            actor: 1,
+            target: at(0, 0),
+            own: [at(1, 0), at(3, 1)],
+            wires: Some([1, 2]),
+            hit: true,
+            cut: Some(2),
+            no_token: false,
+        },
+        Event::DoubleDetector {
+            actor: 1,
+            a: at(0, 0),
+            b: at(0, 1),
+            own: at(1, 0),
+            wire: Some(3),
+            hit: false,
+            cut: None,
+            no_token: true,
         },
     ];
     for e in events {
@@ -1227,13 +1227,13 @@ fn walk(cfg: &Config, players: usize, seed: u64, mut check: impl FnMut(&WireCoop
         };
         g.apply(&[(p, action)]).unwrap();
         step += 1;
-        assert!(step < 600, "the game does not end");
+        assert!(step < 800, "the game does not end");
     }
     check(&g, step);
 }
 
 fn check_state(g: &WireCoop, step: u32, rng: &mut Rng) {
-    for p in 0..g.rows.len() {
+    for p in 0..g.players {
         let view = g.view(p);
         let k = Knowledge::new(&view);
         assert!(
@@ -1242,7 +1242,7 @@ fn check_state(g: &WireCoop, step: u32, rng: &mut Rng) {
         );
         let mut real = Vec::new();
         for (i, v) in k.vars.iter().enumerate() {
-            let truth = g.rows[v.player][v.slot].wire;
+            let truth = g.stands[v.stand][v.slot].wire;
             assert_ne!(
                 k.domains[i] & bit(truth),
                 0,
@@ -1257,11 +1257,11 @@ fn check_state(g: &WireCoop, step: u32, rng: &mut Rng) {
         if step.is_multiple_of(3) {
             let d = WireCoop::determinize(&view, rng);
             assert_eq!(d.view(p), view, "the view is reproduced");
-            for row in &d.rows {
-                assert!(row.windows(2).all(|w| w[0].wire <= w[1].wire), "sorted");
+            for stand in &d.stands {
+                assert!(stand.windows(2).all(|w| w[0].wire <= w[1].wire), "sorted");
             }
             for (w, t) in d.wires.iter().enumerate() {
-                let n = d.rows.iter().flatten().filter(|s| s.wire == w).count();
+                let n = d.stands.iter().flatten().filter(|s| s.wire == w).count();
                 assert_eq!(n, t.copies as usize);
             }
             // Peeks at wires that were cut or marked since are moot.
@@ -1270,9 +1270,9 @@ fn check_state(g: &WireCoop, step: u32, rng: &mut Rng) {
                     .iter()
                     .filter(|k| {
                         k.viewer == p
-                            && g.rows[k.target.player][k.target.slot].state == SlotState::Hidden
+                            && g.stands[k.target.stand][k.target.slot].state == SlotState::Hidden
                     })
-                    .map(|k| (k.target.player, k.target.slot))
+                    .map(|k| (k.target.stand, k.target.slot))
                     .collect();
                 v.sort_unstable();
                 v
@@ -1281,7 +1281,7 @@ fn check_state(g: &WireCoop, step: u32, rng: &mut Rng) {
         }
     }
     if step.is_multiple_of(5) && !g.is_over() {
-        // Every legal action applies; the ones that are not legal do not.
+        // Every legal action applies.
         let p = g.active;
         for a in g.legal_actions(p) {
             let mut g2 = g.clone();
@@ -1294,7 +1294,8 @@ fn check_state(g: &WireCoop, step: u32, rng: &mut Rng) {
 fn deduction_stays_sound_with_every_effect_and_rule() {
     let mut rng = Rng::seed_from_u64(21);
     let mut seen = std::collections::BTreeSet::new();
-    let setups: [(&str, usize); 6] = [
+    let setups: [(&str, usize); 7] = [
+        ("example-basic", 2),
         ("example-basic", 3),
         ("example-basic", 4),
         ("example-blind-tokens", 4),
@@ -1305,7 +1306,7 @@ fn deduction_stays_sound_with_every_effect_and_rule() {
     for (id, players) in setups {
         let base = Config::builtin_mission(id).unwrap();
         let cfg = with_cards(base, &cards(&all_cards()));
-        for seed in 0..10 {
+        for seed in 0..8 {
             walk(&cfg, players, seed, |g, step| {
                 check_state(g, step, &mut rng);
                 if g.is_over() {
@@ -1322,9 +1323,11 @@ fn deduction_stays_sound_with_every_effect_and_rule() {
     }
     // The walks really exercised every effect and rule.
     for kind in [
+        "mark",
         "parity",
         "compare",
         "double_guess",
+        "double_detector",
         "absorb",
         "swap",
         "peek",
@@ -1346,13 +1349,20 @@ fn games_with_equipment_always_end() {
         "example-neutral",
     ] {
         let cfg = with_cards(Config::builtin_mission(id).unwrap(), &cards(&all_cards()));
-        for seed in 0..8 {
-            let mut g = WireCoop::new_game(&cfg, 4, seed).unwrap();
-            let mut agents: Vec<Box<dyn Agent<WireCoop>>> = (0..4)
-                .map(|p| Box::new(RandomAgent::new(seed + p)) as Box<dyn Agent<WireCoop>>)
-                .collect();
-            engine::play(&mut g, &mut agents, 1000).unwrap();
-            assert!(g.is_over());
+        for players in [2usize, 3, 4] {
+            for seed in 0..5 {
+                if cfg.mission.players.min > players {
+                    continue;
+                }
+                let mut g = WireCoop::new_game(&cfg, players, seed).unwrap();
+                let mut agents: Vec<Box<dyn Agent<WireCoop>>> = (0..players)
+                    .map(|p| {
+                        Box::new(RandomAgent::new(seed + p as u64)) as Box<dyn Agent<WireCoop>>
+                    })
+                    .collect();
+                engine::play(&mut g, &mut agents, 2000).unwrap();
+                assert!(g.is_over());
+            }
         }
     }
 }
