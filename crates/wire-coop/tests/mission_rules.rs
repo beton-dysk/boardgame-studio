@@ -390,7 +390,11 @@ fn every_player_may_announce_one_wire() {
             wire: three
         }]
     );
-    assert_eq!(g.view(1).stands[2][0].wire, Some(three), "the others know it");
+    assert_eq!(
+        g.view(1).stands[2][0].wire,
+        Some(three),
+        "the others know it"
+    );
     assert_eq!(g.view(1).stands[2][1].wire, None);
     assert_eq!(g.view(0).announced, vec![true, false]);
     // The announcement took a token from the pool.

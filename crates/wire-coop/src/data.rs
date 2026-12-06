@@ -383,6 +383,18 @@ impl MissionSet {
                     m.id
                 ));
             }
+            if m.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                return err(format!("missions: `{}` has an empty title", m.id));
+            }
+            if m.card
+                .as_ref()
+                .is_some_and(|c| c.front.trim().is_empty() || c.back.trim().is_empty())
+            {
+                return err(format!(
+                    "missions: `{}` needs a non-empty card front and back",
+                    m.id
+                ));
+            }
             if m.number == Some(0) {
                 return err(format!(
                     "missions: `{}` has number 0 (numbers start at 1)",
@@ -690,7 +702,10 @@ impl HelperSet {
                 return err(format!("helpers: duplicate card id `{}`", h.id));
             }
             if h.name.trim().is_empty() || h.description.trim().is_empty() {
-                return err(format!("helpers: `{}` needs a name and a description", h.id));
+                return err(format!(
+                    "helpers: `{}` needs a name and a description",
+                    h.id
+                ));
             }
         }
         Ok(())

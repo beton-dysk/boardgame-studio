@@ -127,7 +127,11 @@ fn a_hit_cuts_exactly_the_chosen_own_wire() {
     assert_eq!(g.failures, 0);
     assert_eq!(g.stands[1][0].state, SlotState::Cut);
     assert_eq!(g.stands[0][1].state, SlotState::Cut, "the named wire");
-    assert_eq!(g.stands[0][0].state, SlotState::Hidden, "the other copy stays");
+    assert_eq!(
+        g.stands[0][0].state,
+        SlotState::Hidden,
+        "the other copy stays"
+    );
     assert_eq!(g.active, 1, "the turn passes on");
     assert_eq!(g.turn, 1);
     let one = wire(&g, "number:1");
@@ -153,7 +157,11 @@ fn a_wrong_guess_costs_a_failure_and_marks_the_target_only() {
     assert_eq!(g.failures, 1);
     assert_eq!(g.stands[1][0].state, SlotState::Marked);
     assert_eq!(g.stands[1][0].wire, three, "the token shows the true wire");
-    assert_eq!(g.stands[0][0].state, SlotState::Hidden, "the actor loses nothing");
+    assert_eq!(
+        g.stands[0][0].state,
+        SlotState::Hidden,
+        "the actor loses nothing"
+    );
     assert_eq!(g.outcome, None);
     assert_eq!(g.active, 1);
 
@@ -291,10 +299,7 @@ fn failure_limit_loses_and_defaults_to_the_player_count() {
         let g = WireCoop::new_game(&cfg, players, 1).unwrap();
         assert_eq!(g.failure_limit, players as u32);
     }
-    let cfg = bare(
-        r#"{"number:1": 2, "number:2": 2}"#,
-        r#""failure_limit": 1"#,
-    );
+    let cfg = bare(r#"{"number:1": 2, "number:2": 2}"#, r#""failure_limit": 1"#);
     let mut g = WireCoop::new_with_deal(
         &cfg,
         2,
@@ -422,7 +427,11 @@ fn illegal_actions_are_rejected() {
         Err(WireError::Illegal(_))
     ));
     // Places that do not exist.
-    for (target, own) in [(at(9, 0), at(0, 0)), (at(1, 9), at(0, 0)), (at(1, 0), at(0, 9))] {
+    for (target, own) in [
+        (at(9, 0), at(0, 0)),
+        (at(1, 9), at(0, 0)),
+        (at(1, 0), at(0, 9)),
+    ] {
         assert!(matches!(
             check(Action::Guess { target, own }, 0),
             Err(WireError::Illegal(_))
@@ -446,12 +455,18 @@ fn illegal_actions_are_rejected() {
         target: at(0, 0),
         own: at(1, 0),
     };
-    assert!(matches!(act(&mut g, 1, cut_target), Err(WireError::Illegal(_))));
+    assert!(matches!(
+        act(&mut g, 1, cut_target),
+        Err(WireError::Illegal(_))
+    ));
     let cut_own = Action::Guess {
         target: at(2, 0),
         own: at(3, 0),
     };
-    assert!(matches!(act(&mut g, 1, cut_own), Err(WireError::Illegal(_))));
+    assert!(matches!(
+        act(&mut g, 1, cut_own),
+        Err(WireError::Illegal(_))
+    ));
     let _ = (one, two);
 }
 

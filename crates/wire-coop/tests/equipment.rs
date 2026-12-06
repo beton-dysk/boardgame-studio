@@ -204,9 +204,8 @@ fn reveal_parity_tells_everybody_odd_or_even() {
         wire(&g, "number:4"),
     );
     let legal = g.legal_actions(0);
-    let on_other = |a: &Action| {
-        matches!(a, Action::RevealParity { target, .. } if g.owner(target.stand) == 1)
-    };
+    let on_other =
+        |a: &Action| matches!(a, Action::RevealParity { target, .. } if g.owner(target.stand) == 1);
     assert_eq!(count(&legal, on_other), 4, "every wire of the other seat");
     assert_eq!(
         count(&legal, |a| matches!(a, Action::RevealParity { .. })),
@@ -1011,7 +1010,10 @@ fn peek_shows_one_wire_to_the_actor_only() {
     assert_eq!(g.failures, 0);
     assert_eq!(g.stands[1][2].state, SlotState::Cut);
     assert_eq!(g.stands[3][0].state, SlotState::Cut);
-    assert!(g.view(2).stands[1][2].wire.is_some(), "cut wires are public");
+    assert!(
+        g.view(2).stands[1][2].wire.is_some(),
+        "cut wires are public"
+    );
 }
 
 #[test]

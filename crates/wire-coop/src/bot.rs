@@ -113,8 +113,8 @@ impl DeductionAgent {
                 .filter(|s| s.wire == Some(w))
                 .count() as u32;
             let unseen = view.wires[w].copies.saturating_sub(held);
-            let score = unseen as f64 - 0.01 * (w as f64 - mid).abs()
-                + self.rng.below(1000) as f64 * 1e-9;
+            let score =
+                unseen as f64 - 0.01 * (w as f64 - mid).abs() + self.rng.below(1000) as f64 * 1e-9;
             if best.is_none_or(|(s, _)| score > s) {
                 best = Some((score, action));
             }
@@ -401,7 +401,10 @@ impl DeductionAgent {
                 Action::DoubleDetector { a, b, own } => {
                     let w = own_wire(view, own);
                     let (pa, pb) = (odds.chance_of(a, &[w]), odds.chance_of(b, &[w]));
-                    (1.0 - (1.0 - pa) * (1.0 - pb), (own_rank(view, own).0, false))
+                    (
+                        1.0 - (1.0 - pa) * (1.0 - pb),
+                        (own_rank(view, own).0, false),
+                    )
                 }
                 _ => continue,
             };

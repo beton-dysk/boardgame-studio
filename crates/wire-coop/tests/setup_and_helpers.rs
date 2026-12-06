@@ -57,7 +57,11 @@ fn marks_go_in_seat_order_one_per_player() {
                 other => panic!("unexpected {other:?}"),
             })
             .collect();
-        assert_eq!(actors, (0..players).collect::<Vec<_>>(), "one mark per player");
+        assert_eq!(
+            actors,
+            (0..players).collect::<Vec<_>>(),
+            "one mark per player"
+        );
         assert_eq!(marked_count(&g), players);
         // Two stands do not give a second mark (2 and 3 players).
         let seat0_marks = g
@@ -141,12 +145,7 @@ fn a_value_marked_twice_cannot_be_marked_again() {
     let mut g = WireCoop::new_with_deal(
         &cfg,
         3,
-        &[
-            vec!["number:1"],
-            vec!["number:1"],
-            vec!["number:1"],
-            vec![],
-        ],
+        &[vec!["number:1"], vec!["number:1"], vec!["number:1"], vec![]],
     )
     .unwrap();
     let one = wire(&g, "number:1");
@@ -507,7 +506,11 @@ fn every_player_gets_one_helper_card() {
         let mut cards = g.helper_of.clone();
         cards.sort_unstable();
         cards.dedup();
-        assert_eq!(cards.len(), players, "different cards while there are enough");
+        assert_eq!(
+            cards.len(),
+            players,
+            "different cards while there are enough"
+        );
         for p in 0..players {
             assert!(g.helper_ready(p).is_some());
         }
@@ -524,7 +527,10 @@ fn every_player_gets_one_helper_card() {
 #[test]
 fn built_in_helpers_are_polish_double_detectors() {
     let set = HelperSet::builtin();
-    assert!(set.helpers.len() >= 5, "one card per seat of the biggest table");
+    assert!(
+        set.helpers.len() >= 5,
+        "one card per seat of the biggest table"
+    );
     for h in &set.helpers {
         assert_eq!(
             serde_json::to_value(h.effect).unwrap(),
@@ -630,10 +636,22 @@ fn a_missed_detector_costs_what_a_failed_guess_costs_on_the_first_target() {
     )
     .unwrap();
     assert_eq!(g.failures, 1);
-    assert_eq!(g.stands[1][1].state, SlotState::Marked, "the first pointed wire");
+    assert_eq!(
+        g.stands[1][1].state,
+        SlotState::Marked,
+        "the first pointed wire"
+    );
     assert_eq!(g.stands[1][1].wire, three);
-    assert_eq!(g.stands[1][0].state, SlotState::Hidden, "the second is untouched");
-    assert_eq!(g.stands[0][0].state, SlotState::Hidden, "the own wire stays");
+    assert_eq!(
+        g.stands[1][0].state,
+        SlotState::Hidden,
+        "the second is untouched"
+    );
+    assert_eq!(
+        g.stands[0][0].state,
+        SlotState::Hidden,
+        "the own wire stays"
+    );
     assert_eq!(g.tokens_left[three], TOKENS_PER_VALUE - 1);
     assert!(g.helper_used[0], "a miss uses the card too");
     assert!(matches!(
@@ -754,10 +772,7 @@ fn the_double_detector_checks_its_targets() {
     };
     // Stand 1, slot 1 was cut by seat 1's guess.
     assert_eq!(g.stands[1][1].state, SlotState::Cut);
-    assert!(matches!(
-        act(&mut g, 0, at_cut),
-        Err(WireError::Illegal(_))
-    ));
+    assert!(matches!(act(&mut g, 0, at_cut), Err(WireError::Illegal(_))));
 }
 
 #[test]
@@ -793,8 +808,9 @@ fn views_never_leak_hidden_wires_in_games_with_helpers_and_marks() {
     for seed in 0..12 {
         let players = 3 + (seed % 3) as usize;
         let mut g = WireCoop::new_game(&cfg, players, seed).unwrap();
-        let mut bots: Vec<DeductionAgent> =
-            (0..players).map(|p| DeductionAgent::new(seed + p as u64)).collect();
+        let mut bots: Vec<DeductionAgent> = (0..players)
+            .map(|p| DeductionAgent::new(seed + p as u64))
+            .collect();
         for _ in 0..400 {
             let Some(&p) = g.to_act().first() else { break };
             for q in 0..players {

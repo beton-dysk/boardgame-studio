@@ -264,11 +264,17 @@ fn a_public_claim_pins_the_named_own_wire() {
         match d.stands[1][0].wire {
             w if w == three => {
                 both_threes += 1;
-                assert_eq!(d.stands[2].iter().map(|s| s.wire).collect::<Vec<_>>(), [two, two]);
+                assert_eq!(
+                    d.stands[2].iter().map(|s| s.wire).collect::<Vec<_>>(),
+                    [two, two]
+                );
             }
             w => {
                 assert_eq!(w, two);
-                assert_eq!(d.stands[2].iter().map(|s| s.wire).collect::<Vec<_>>(), [two, three]);
+                assert_eq!(
+                    d.stands[2].iter().map(|s| s.wire).collect::<Vec<_>>(),
+                    [two, three]
+                );
             }
         }
     }

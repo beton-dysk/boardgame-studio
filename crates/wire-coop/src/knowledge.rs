@@ -301,9 +301,9 @@ impl<'a> Knowledge<'a> {
     /// The operand of a slot: a known wire or its variable.
     fn operand(&self, r: SlotRef) -> Operand {
         match self.var_of[r.stand][r.slot] {
-            usize::MAX => Operand::Known(
-                self.known[r.stand][r.slot].expect("known slots have a wire"),
-            ),
+            usize::MAX => {
+                Operand::Known(self.known[r.stand][r.slot].expect("known slots have a wire"))
+            }
             i => Operand::Var(i),
         }
     }

@@ -66,8 +66,8 @@
 //! the mission's turn limit runs out, or nobody can act any more.
 
 use crate::data::{
-    resolve_sequence, resolve_wires, DataError, Effect, Equipment, Helper, HelperEffect,
-    HelperSet, Mission, MissionSet, Registry, Toggles, WireType, DEFAULT_MISSION,
+    resolve_sequence, resolve_wires, DataError, Effect, Equipment, Helper, HelperEffect, HelperSet,
+    Mission, MissionSet, Registry, Toggles, WireType, DEFAULT_MISSION,
 };
 use crate::knowledge::{Knowledge, SlotKnowledge};
 use engine::{Game, PlayerId, Rng};
@@ -583,9 +583,19 @@ impl WireCoop {
         let tokens_left = setup
             .wires
             .iter()
-            .map(|t| if t.value.is_some() { TOKENS_PER_VALUE } else { 0 })
+            .map(|t| {
+                if t.value.is_some() {
+                    TOKENS_PER_VALUE
+                } else {
+                    0
+                }
+            })
             .collect();
-        let helper_of = if setup.rules.helpers { helper_of } else { Vec::new() };
+        let helper_of = if setup.rules.helpers {
+            helper_of
+        } else {
+            Vec::new()
+        };
         WireCoop {
             mission: config.mission.id.clone(),
             wires: setup.wires,
@@ -848,9 +858,9 @@ impl WireCoop {
     /// because the pool of its value is empty (a public tell).
     fn token_blocked(&self, target: SlotRef) -> bool {
         !self.rules.hidden_tokens
-            && self.slot_at(target).is_some_and(|s| {
-                s.state == SlotState::Hidden && !self.token_available(s.wire)
-            })
+            && self
+                .slot_at(target)
+                .is_some_and(|s| s.state == SlotState::Hidden && !self.token_available(s.wire))
     }
 
     /// Every wire `player` may mark now.
@@ -874,7 +884,8 @@ impl WireCoop {
 
     /// Whether `r` is a face-down wire that nobody has marked.
     fn is_hidden(&self, r: SlotRef) -> bool {
-        self.slot_at(r).is_some_and(|s| s.state == SlotState::Hidden)
+        self.slot_at(r)
+            .is_some_and(|s| s.state == SlotState::Hidden)
     }
 
     /// Every face-down (hidden) wire.
@@ -912,7 +923,9 @@ impl WireCoop {
             .slot_at(target)
             .is_none_or(|s| s.state == SlotState::Cut)
         {
-            return Err(WireError::Illegal("target wire is not an uncut wire".into()));
+            return Err(WireError::Illegal(
+                "target wire is not an uncut wire".into(),
+            ));
         }
         Ok(())
     }
@@ -998,7 +1011,10 @@ impl WireCoop {
                 }
             }
             Action::DoubleDetector { a, b, own } => {
-                if !matches!(self.helper_ready(player), Some(HelperEffect::DoubleDetector {})) {
+                if !matches!(
+                    self.helper_ready(player),
+                    Some(HelperEffect::DoubleDetector {})
+                ) {
                     return bad("the actor has no double detector to use");
                 }
                 self.check_target(player, a)?;
@@ -1327,7 +1343,10 @@ impl Game for WireCoop {
             }
         }
         // The double detector of the helper card.
-        if matches!(self.helper_ready(player), Some(HelperEffect::DoubleDetector {})) {
+        if matches!(
+            self.helper_ready(player),
+            Some(HelperEffect::DoubleDetector {})
+        ) {
             for (i, &a) in targets.iter().enumerate() {
                 for &b in &targets[i + 1..] {
                     if a.stand != b.stand {

@@ -6,8 +6,9 @@
 //! Every `state` is built from the engine [`View`] of the receiving seat: the
 //! other stands only show what is public (info tokens, cut wires) plus the
 //! wires that seat peeked at. Places are `{"stand", "slot"}`; `owners` maps a
-//! stand to its seat (there are always four stands, five with five players). Bots move one action at a time, so a bot turn
-//! with free actions shows up as several log entries.
+//! stand to its seat (there are always four stands, five with five players).
+//! Bots move one action at a time, so a bot turn with free actions shows up
+//! as several log entries.
 
 use super::{Match, WireSetup, WIRE_COOP};
 use crate::protocol::ErrorCode;
