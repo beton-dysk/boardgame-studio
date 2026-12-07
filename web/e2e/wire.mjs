@@ -6,7 +6,10 @@
 //     side on the arc,
 //   - 3 players (desktop and phone): the setup mark, the cards (mission front and
 //     back, my helper unused and used, equipment locked and unlocked), the token
-//     pool tab, the spyglass, the twin guess when it is unlocked and the helper's
+//     pool tab, the helper drawer (all helpers enlarged, above the progress track;
+//     a tap opens the single-card zoom with the "Użyj" button, which starts the
+//     double detector; on the phone it is a tap on my own helper card), the
+//     compact confirm pill (there is no bottom hint bar), the spyglass, the twin guess when it is unlocked and the helper's
 //     double detector,
 //   - 4 players (desktop and phone): three stands on the arc, one of mine.
 // While playing it checks the layout (opponents on an arc of at most 60 degrees at
@@ -72,8 +75,8 @@ async function shot(target, device, name, opts = {}) {
     path: `${OUT}/wire-${device}-${name}.jpg`,
     type: 'jpeg',
     quality: 70,
-    // The sticky page header and action bar would cover parts of an element screenshot.
-    ...(isPage ? {} : { style: 'header.top, section.w-action { visibility: hidden !important; }' }),
+    // The sticky page header and the confirm pill would cover parts of an element screenshot.
+    ...(isPage ? {} : { style: 'header.top, .w-act { visibility: hidden !important; }' }),
     ...opts,
   });
   console.log(`shot - wire-${device}-${name}.jpg`);
@@ -248,7 +251,7 @@ async function enlarge(page, selector, then) {
 }
 
 /** The mission card (front, back), my helper (unused) and the equipment (locked, unlocked). */
-async function cardsTour(page, device, equipment) {
+async function cardsTour(page, device, equipment, players) {
   check((await page.locator('#w-mission svg.wc-card.mission').count()) === 2, 'the mission card has a front and a back');
   await enlarge(page, '#w-mission', async () => {
     check((await page.locator('.w-card.w-mission.big').getAttribute('data-side')) === 'front', 'the mission card starts on its front (setup)');
@@ -265,8 +268,16 @@ async function cardsTour(page, device, equipment) {
   check((await page.locator('.w-helper.mine').getAttribute('data-used')) === '0', 'my helper card is unused');
   await enlarge(page, '.w-helper.mine .w-card', async () => {
     check((await page.locator('.w-overlay .w-flip.flipped').count()) === 0, 'an unused helper shows its front');
+    check((await page.locator('.w-overlay button.w-helper-use').count()) === 0, 'no use button while it is not my turn to act (setup)');
     await shot(page, device, 'helper-unused');
   });
+  await helperDrawerTour(page, device, players, 'helper-drawer');
+  check((await page.locator('.w-overlay button.w-helper-use').count()) === 0, 'the zoom from the drawer has no use button during the setup');
+  await tap(page.locator('.w-overlay.card .w-close'));
+  await page.locator('.w-overlay.card').waitFor({ state: 'detached' });
+  await tap(page.locator('.w-hd-tab'));
+  await page.waitForTimeout(300);
+  check((await page.locator('.w-hd-wrap.open').count()) === 0, 'the drawer slides back in');
   if (equipment.includes('example-parity-probe')) {
     const probe = page.locator('.w-eq[data-equipment=example-parity-probe]');
     check((await probe.getAttribute('data-locked')) === '1', 'the parity probe starts locked');
@@ -308,11 +319,60 @@ async function setupMark(page, onStep) {
   check(mine.length === 1 && /^\d+$/.test(mine[0]), `I see the value on my own mark (${mine.join(',')})`);
 }
 
+/** The confirm pill floats above my stand: it must not overlap any of my stands. */
+async function checkPillClear(page, shotName = null) {
+  const pill = await page.locator('.w-zone.z-bottom > .w-act').boundingBox();
+  if (!pill) return; // shown in the zoom panel instead
+  if (shotName) await shot(page, page.viewportSize().width < 900 ? 'phone' : 'desktop', shotName);
+  const stands = await page.locator('.w-mine-stands .w-stand').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+  check(pill.y + pill.height <= Math.min(...stands) + 1, `the confirm pill sits above my stand, not on it (${Math.round(pill.y + pill.height)} <= ${Math.round(Math.min(...stands))})`);
+  check(pill.height <= 90, `the confirm pill is compact (${Math.round(pill.height)}px)`);
+}
+
+/**
+ * The helper drawer: a tab at the edge that slides out above the progress track and
+ * shows every helper card enlarged, with whose it is and whether it is used. A tap on
+ * a card enlarges it alone. `players` helper cards are expected.
+ */
+async function helperDrawerTour(page, device, players, shotName) {
+  check((await page.locator('.w-hd-wrap.open').count()) === 0, 'the helper drawer is collapsed by default');
+  check(!(await page.locator('#w-helpers').isVisible()), 'the collapsed drawer shows no cards');
+  await tap(page.locator('.w-hd-tab'));
+  await page.locator('.w-hd-wrap.open #w-helpers').waitFor({ state: 'visible' });
+  await page.waitForTimeout(350);
+  const items = page.locator('#w-helpers .w-hd-item');
+  check((await items.count()) === players, `the drawer shows every helper (${players})`);
+  check((await page.locator('#w-helpers .w-hd-item:first-child.mine').count()) === 1, 'my helper comes first');
+  const first = await items.first().locator('.w-card').boundingBox();
+  const small = await page.locator('.w-arc .w-helper.mini').first().boundingBox();
+  check(first.width >= small.width * 2.5, `the drawer cards are enlarged (${Math.round(small.width)} -> ${Math.round(first.width)}px)`);
+  check(((await items.first().locator('.w-used-badge').textContent()) ?? '').length > 0, 'every card says whether its helper is used');
+  const geo = await page.evaluate(() => {
+    const d = document.querySelector('#w-helpers').getBoundingClientRect();
+    const c = document.querySelector('.w-centre').getBoundingClientRect();
+    const tr = document.querySelector('#w-track').getBoundingClientRect();
+    return { dBottom: d.bottom, dTop: d.top, cTop: c.top, trTop: tr.top, dRight: d.right, vw: innerWidth, stageTop: document.querySelector('.w-stage').getBoundingClientRect().top };
+  });
+  check(geo.dBottom <= geo.cTop + 1 && geo.dBottom <= geo.trTop + 1, `the drawer opens above the progress track (${Math.round(geo.dBottom)} <= ${Math.round(geo.trTop)})`);
+  check(geo.dRight <= geo.vw, 'the drawer stays on the screen');
+  if (shotName) await shot(page, device, shotName);
+  // Tap my card: the single-card zoom, with the use button only when I can use it now.
+  await tap(page.locator('#w-helpers .w-hd-item').first());
+  await page.locator('.w-overlay.card').waitFor();
+  check((await page.locator('.w-overlay.card .w-big-cap').count()) === 1, 'the single-card zoom names the helper and its state');
+  return true;
+}
+
 /** One ordinary turn: solo cut when offered, else point at a wire, pick my own wire, confirm. */
 async function plainTurn(page) {
-  const solo = page.locator('button.w-solo-cut');
+  const solo = page.locator('.w-tray-acts button.w-solo-cut');
   if (await solo.count()) {
+    // The solo cut starts from my tray and asks for a confirmation first.
     await solo.first().click({ timeout: 3000 });
+    const label = (await page.locator('button.w-confirm:not([disabled])').textContent({ timeout: 3000 })) ?? '';
+    check(/przetnij wszystkie kable/.test(label), `the solo cut asks for a confirmation (${label})`);
+    await checkPillClear(page);
+    await page.locator('button.w-confirm').click({ timeout: 3000 });
     return 'solo';
   }
   await tap(page.locator('button.w-wire.pick').first());
@@ -439,9 +499,10 @@ async function playGame(browser, { players, device, full = false, equipment = []
 
   await setupMark(page, async () => {
     await poolTour(page, device, null, { atStart: true });
-    if (full) await cardsTour(page, device, equipment);
+    if (full) await cardsTour(page, device, equipment, players);
   });
   await sideTour(page);
+  check((await page.locator('section.w-action, .w-hint').count()) === 0, 'there is no bottom hint bar');
   const log = await text(page.locator('.w-log-list li.ev-mark'));
   check((log.match(/oznaczył/g) ?? []).length === players, `every player marked one wire (${(log.match(/oznaczył/g) ?? []).length})`);
   const marksLeft = await page.locator('#w-pool .w-pool-item').evaluateAll((els) => els.reduce((s, e) => s + Number(e.dataset.left), 0));
@@ -523,11 +584,25 @@ async function playGame(browser, { players, device, full = false, equipment = []
         check(/wskazał\(a\) podwójnie .*wybierając swój \d+\. kabel.* i swój \d+\. kabel/.test(line ?? ''), `the log shows the twin guess (${line})`);
         return true;
       }
-      if (!done.detector && (await page.locator('button.w-detector').count())) {
-        done.detector = true;
+      if (!done.detector && (await page.locator('.w-hd-item.mine.usable').count())) {
+        // A retried turn may have left picks behind: start from an idle turn.
+        await page.locator('button.w-cancel').click({ timeout: 500 }).catch(() => {});
         check((await page.locator('.w-helper.mine').getAttribute('data-used')) === '0', 'my helper card is unused before the detector');
-        await tap(page.locator('button.w-detector'));
-        check(/Wykrywacz/.test((await page.locator('.w-hint').textContent()) ?? ''), 'the detector asks for two wires on one stand');
+        check((await page.locator('.w-act').count()) === 0 && (await page.locator('.w-hint:visible').count()) === 0, 'an idle turn shows no bar and no hint');
+        // Desktop: drawer -> card -> zoom -> "Użyj". Phone: tap my own helper card -> zoom -> "Użyj".
+        if (device === 'desktop') {
+          await helperDrawerTour(page, device, players, null);
+        } else {
+          await tap(page.locator('.w-helper.mine .w-card'));
+          await page.locator('.w-overlay.card').waitFor();
+        }
+        await page.waitForTimeout(250);
+        await shot(page, device, 'helper-zoom-use');
+        await tap(page.locator('.w-overlay.card button.w-helper-use'));
+        await page.locator('.w-overlay.card').waitFor({ state: 'detached' });
+        check((await page.locator('.w-hd-wrap.open').count()) === 0, 'using the helper closes the drawer');
+        check(/Wykrywacz/.test((await page.locator('.w-act .w-hint').textContent()) ?? ''), 'the detector asks for two wires on one stand (small hint in the pill)');
+        await checkPillClear(page, 'confirm-pill');
         await tap(page.locator('button.w-wire.pick').first());
         const first = await page.locator('button.w-wire.sel').getAttribute('data-stand');
         const partners = await page.locator('button.w-wire.pick').evaluateAll((els) => els.map((e) => e.dataset.stand));
@@ -540,6 +615,7 @@ async function playGame(browser, { players, device, full = false, equipment = []
         const line = await page.locator('.w-log-list li.ev-double_detector').first().textContent();
         check(/podwójnego wykrywacza.*wybierając swój \d+\. kabel/.test(line ?? ''), `the log shows the detector (${line})`);
         check((await page.locator('.w-helper.mine').getAttribute('data-used')) === '1', 'my helper card is marked as used');
+        done.detector = true;
         check((await page.locator('.w-helper.mine .w-flip.flipped').count()) === 1, 'the used helper card lies on its back');
         await enlarge(page, '.w-helper.mine .w-card', async () => {
           check((await page.locator('.w-overlay .w-flip.flipped').count()) === 1, 'the enlarged helper shows its back once used');
@@ -638,10 +714,14 @@ async function checkNoOverlap(page, label) {
     add('edge', document.querySelector('.w-edge'));
     add('my helper', document.querySelector('.w-helper.mine'));
     add('pool tab', document.querySelector('.w-pool-tab'));
+    add('helper tab', document.querySelector('.w-hd-tab'));
     const out = [];
     for (let i = 0; i < items.length; i++) {
       for (let j = i + 1; j < items.length; j++) {
-        if (hit(items[i].q, items[j].q)) out.push(`${items[i].name} overlaps ${items[j].name}`);
+        if (hit(items[i].q, items[j].q)) {
+          const box = (q) => `[${Math.round(Math.min(...q.map((p) => p.x)))},${Math.round(Math.min(...q.map((p) => p.y)))} - ${Math.round(Math.max(...q.map((p) => p.x)))},${Math.round(Math.max(...q.map((p) => p.y)))}]`;
+          out.push(`${items[i].name} ${box(items[i].q)} overlaps ${items[j].name} ${box(items[j].q)}`);
+        }
       }
     }
     const stage = document.querySelector('.w-stage').getBoundingClientRect();
