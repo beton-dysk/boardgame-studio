@@ -316,7 +316,9 @@ export interface Pickable {
 /**
  * The places that can be tapped next. Targets and own wires may be tapped in
  * any order; a tap must stay inside some legal move together with what is
- * already picked. With a full set of picks a tap replaces them.
+ * already picked. A single pick is replaced by a tap on another wire; a full
+ * set of two or more target picks (detector, pair cards) is
+ * never reset by a further tap: only the picked wires stay tappable (to unpick).
  */
 export function pickable(legal: WireMove[], ui: WireUi): Pickable {
   const tuples = tuplesOf(legal, ui);
@@ -326,7 +328,7 @@ export function pickable(legal: WireMove[], ui: WireUi): Pickable {
   for (const t of tuples) {
     const ownFits = subset(ui.owns, t.owns);
     const tgtFits = subset(ui.picks, t.targets);
-    if (ownFits && (ui.picks.length >= n.targets || tgtFits)) for (const s of t.targets) targets.add(spotKey(s));
+    if (ownFits && ((ui.picks.length >= n.targets && n.targets < 2) || tgtFits)) for (const s of t.targets) targets.add(spotKey(s));
     if (tgtFits && (ui.owns.length >= n.owns || ownFits)) for (const s of t.owns) owns.add(spotKey(s));
   }
   return { targets, owns };
@@ -349,7 +351,11 @@ function prune(ui: WireUi, tuples: Tuple[], keep: 'picks' | 'owns'): WireUi {
   return { ...ui, picks };
 }
 
-/** Taps a wire: picks it as a target or as my own wire, or drops the pick when it is tapped again. */
+/**
+ * Taps a wire: picks it as a target or as my own wire, or drops the pick when
+ * it is tapped again. Once a move needs two targets and both are picked, a tap
+ * on a third target is ignored instead of resetting them.
+ */
 export function tapSpot(ui: WireUi, legal: WireMove[], spot: Spot): WireUi {
   if (contains(ui.picks, spot)) return { ...ui, picks: ui.picks.filter((p) => !sameSpot(p, spot)) };
   if (contains(ui.owns, spot)) return { ...ui, owns: ui.owns.filter((p) => !sameSpot(p, spot)) };
@@ -365,8 +371,10 @@ export function tapSpot(ui: WireUi, legal: WireMove[], spot: Spot): WireUi {
     const owns = ui.owns.length < n.owns ? [...ui.owns, spot] : [spot];
     return prune({ ...ui, owns }, tuples, 'owns');
   }
-  // A wire that does not go with the current picks but is legal on its own starts over.
-  if (tuples.some((t) => contains(t.targets, spot))) return prune({ ...ui, picks: [spot] }, tuples, 'picks');
+  // A wire that does not go with the current picks but is legal on its own starts over,
+  // unless it would throw away a complete pair of targets.
+  const fullTargets = n.targets >= 2 && ui.picks.length >= n.targets;
+  if (!fullTargets && tuples.some((t) => contains(t.targets, spot))) return prune({ ...ui, picks: [spot] }, tuples, 'picks');
   if (tuples.some((t) => contains(t.owns, spot))) return prune({ ...ui, owns: [spot] }, tuples, 'owns');
   return ui;
 }
@@ -442,9 +450,22 @@ function wireOf(ctx: TextCtx, s: Spot): string {
   return `${n} kabel gracza ${ctx.name(seat)}${note}`;
 }
 
+/** The actor's own wire `swój 2. kabel (stojak 1/2)`, or a place-less phrase when the spot is hidden from this seat. */
+function ownOrHidden(ctx: TextCtx, s: Spot | null): string {
+  return s ? ownOf(ctx, s) : 'jeden ze swoich kabli';
+}
+
 /** The actor's own wire: `swój 2. kabel (stojak 1/2)`. */
 function ownOf(ctx: TextCtx, s: Spot): string {
   return `swój ${s.slot + 1}. kabel${standNote(ctx, s.stand)}`;
+}
+
+/** Two named own wires; the ones hidden from this seat are not placed. */
+function ownPair(ctx: TextCtx, own: [Spot | null, Spot | null]): string {
+  const [a, b] = own;
+  if (a && b) return `${ownOf(ctx, a)} i ${ownOf(ctx, b)}`;
+  const one = a ?? b;
+  return one ? `${ownOf(ctx, one)} i drugi swój kabel` : 'dwa swoje kable';
 }
 
 function equipLabel(ctx: TextCtx, id: string): string {
@@ -466,6 +487,13 @@ export const NO_TOKEN_TEXT = ' (nie położono żetonu: pula żetonów wartości
 
 const noToken = (hit: boolean, no_token: boolean): string => (!hit && no_token ? NO_TOKEN_TEXT : '');
 
+/** The result of a parity test in words: `jest parzysty`, `jest nieparzysty`, `nie ma numeru`, … */
+export function parityWhat(ev: { modulus: number; residue: number | null }): string {
+  if (ev.residue === null) return 'nie ma numeru';
+  if (ev.modulus === 2) return ev.residue === 0 ? 'jest parzysty' : 'jest nieparzysty';
+  return `daje resztę ${ev.residue} z dzielenia przez ${ev.modulus}`;
+}
+
 /** One log line, e.g. `Bot 2 wskazał 3. kabel gracza Ania, wybierając swój 1. kabel: 7 – trafienie`. */
 export function logText(ev: WireLogEvent, ctx: TextCtx): string {
   const actor = 'actor' in ev ? ctx.name(ev.actor) : '';
@@ -474,33 +502,24 @@ export function logText(ev: WireLogEvent, ctx: TextCtx): string {
       return `${actor} ${did(ctx, ev.actor, 'oznaczył')} ${ownOf(ctx, ev.own)}: ${wireText(ev.wire)}`;
     case 'guess': {
       const named = ev.wire ? `: ${wireText(ev.wire)}` : '';
-      return `${actor} ${did(ctx, ev.actor, 'wskazał')} ${wireOf(ctx, ev.target)}, wybierając ${ownOf(ctx, ev.own)}${named} – ${ev.hit ? 'trafienie' : 'pudło'}${noToken(ev.hit, ev.no_token)}`;
+      return `${actor} ${did(ctx, ev.actor, 'wskazał')} ${wireOf(ctx, ev.target)}, wybierając ${ownOrHidden(ctx, ev.own)}${named} – ${ev.hit ? 'trafienie' : 'pudło'}${noToken(ev.hit, ev.no_token)}`;
     }
     case 'solo_cut':
       return `${actor} ${did(ctx, ev.actor, 'przeciął')} samodzielnie wszystkie kable ${wireText(ev.wire)} (${ev.count})`;
     case 'double_guess': {
       const named = ev.wires ? `: ${wireText(ev.wires[0])} lub ${wireText(ev.wires[1])}` : '';
       const result = ev.hit ? `trafienie${ev.cut ? ` (przecięto ${wireText(ev.cut)})` : ''}` : 'pudło';
-      return `${actor} ${did(ctx, ev.actor, 'wskazał')} podwójnie ${wireOf(ctx, ev.target)}, wybierając ${ownOf(ctx, ev.own[0])} i ${ownOf(ctx, ev.own[1])}${named} – ${result}${noToken(ev.hit, ev.no_token)}`;
+      return `${actor} ${did(ctx, ev.actor, 'wskazał')} podwójnie ${wireOf(ctx, ev.target)}, wybierając ${ownPair(ctx, ev.own)}${named} – ${result}${noToken(ev.hit, ev.no_token)}`;
     }
     case 'double_detector': {
       const named = ev.wire ? `: ${wireText(ev.wire)}` : '';
       const result = ev.hit ? `trafienie${ev.cut ? ` (przecięto ${wireOf(ctx, ev.cut)})` : ''}` : 'pudło';
-      return `${actor} ${did(ctx, ev.actor, 'użył')} podwójnego wykrywacza: ${wireOf(ctx, ev.a)} i ${wireOf(ctx, ev.b)}, wybierając ${ownOf(ctx, ev.own)}${named} – ${result}${noToken(ev.hit, ev.no_token)}`;
+      return `${actor} ${did(ctx, ev.actor, 'użył')} podwójnego wykrywacza: ${wireOf(ctx, ev.a)} i ${wireOf(ctx, ev.b)}, wybierając ${ownOrHidden(ctx, ev.own)}${named} – ${result}${noToken(ev.hit, ev.no_token)}`;
     }
     case 'announce':
       return `${actor} ${did(ctx, ev.actor, 'ujawnił')} ${ownOf(ctx, ev.own)}: ${wireText(ev.wire)}`;
-    case 'parity': {
-      const what =
-        ev.residue === null
-          ? 'nie ma numeru'
-          : ev.modulus === 2
-            ? ev.residue === 0
-              ? 'jest parzysty'
-              : 'jest nieparzysty'
-            : `daje resztę ${ev.residue} z dzielenia przez ${ev.modulus}`;
-      return `${actor} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${wireOf(ctx, ev.target)} ${what}`;
-    }
+    case 'parity':
+      return `${actor} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${wireOf(ctx, ev.target)} ${parityWhat(ev)}`;
     case 'compare': {
       const rel = ev.or_equal ? 'nie jest większy niż' : 'jest mniejszy niż';
       return `${actor} ${did(ctx, ev.actor, 'użył')} karty „${equipLabel(ctx, ev.equipment)}”: ${spotText(ctx, ev.a)} ${rel} ${spotText(ctx, ev.b)}? – ${ev.holds ? 'tak' : 'nie'}`;

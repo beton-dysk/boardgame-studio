@@ -304,14 +304,17 @@ Marking a value whose pool is empty (two tokens already placed) is `illegal_move
 {"kind": "guess", "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 1}}
 ```
 
-A hit cuts exactly those two wires, a miss advances the failure counter (log events, `wire` is the type of the named own wire):
+A hit cuts exactly those two wires, a miss advances the failure counter (log events, `wire` is the type of the named own wire). On a hit the own wire is cut and so public. **On a miss `own` is `null` for every seat except the actor**: the named type stays public, where the actor holds it does not. Seat 0 sees (as the actor) and every other seat sees:
 
 ```json
 {"n": 9, "type": "guess", "actor": 0, "target": {"stand": 1, "slot": 0}, "own": {"stand": 0, "slot": 1}, "wire": "number:7", "hit": true, "no_token": false}
 {"n": 10, "type": "guess", "actor": 1, "target": {"stand": 3, "slot": 2}, "own": {"stand": 1, "slot": 0}, "wire": "number:4", "hit": false, "no_token": false}
+{"n": 10, "type": "guess", "actor": 1, "target": {"stand": 3, "slot": 2}, "own": null, "wire": "number:4", "hit": false, "no_token": false}
 ```
 
-**Twin guess (equipment).** Two own wires of different types; on a hit the own wire whose type matched is cut:
+(The last two lines are the same miss as seen by its actor, seat 1, and by anybody else.)
+
+**Twin guess (equipment).** Two own wires of different types; on a hit the own wire whose type matched is cut. Other seats see only that cut wire in `own` (`[null, {...}]`, same order as `wires`); on a miss `own` is `[null, null]`. The actor sees both.
 
 ```json
 {"kind": "double_guess", "equipment": "example-twin-guess", "target": {"stand": 2, "slot": 0}, "own": {"stand": 0, "slot": 1}, "other": {"stand": 3, "slot": 0}}
@@ -330,7 +333,7 @@ After it, the seat's entry in `view.helpers` shows `"uses_left": 0, "used": true
 **Failed guess when the pool is empty.** `no_token` is `true`: the pointed-at wire stays `hidden` and everybody knows its value has no token left (`tokens_left` of its value is `0`).
 
 ```json
-{"n": 13, "type": "guess", "actor": 2, "target": {"stand": 0, "slot": 3}, "own": {"stand": 2, "slot": 0}, "wire": "number:7", "hit": false, "no_token": true}
+{"n": 13, "type": "guess", "actor": 2, "target": {"stand": 0, "slot": 3}, "own": null, "wire": "number:7", "hit": false, "no_token": true}
 ```
 
 #### `game_over`
@@ -370,7 +373,7 @@ Turns are strictly sequential: only the active seat may `act`; everybody else ge
 
 **Keys and places.** A wire type is named by its key: `number:5` for a numbered wire, `hazard:6.5` or `neutral:6.25` for a special wire (kind, colon, sort position). Equipment cards are named by their id. The table of wire types in play is in `view.wires`, sorted by sort position. **Stands are sorted the same way**, so slot `i` of a stand is its `i`-th smallest wire (cut wires stay in place). A place is `{"stand": 1, "slot": 3}`, and `view.owners[stand]` is the seat that holds the stand. A slot index is a position at the time of the message: `swap_wires` sorts two stands again.
 
-**Bots.** Bot seats play the deduction bot. Each bot action (a free action or the main action) is sent on its own, after a pause of `BOT_DELAY_MS` (default 1200 ms), as a new `state` with new `log` entries, so a bot turn with free actions arrives as several states. While a bot is active, `waiting` holds its seat and nobody can act. Unclaimed human seats become bots at `start`.
+**Bots.** Bot seats play the deduction bot. Each bot action (a free action or the main action) is sent on its own, after a pause of `BOT_DELAY_MS` (default 2500 ms), as a new `state` with new `log` entries, so a bot turn with free actions arrives as several states. While a bot is active, `waiting` holds its seat and nobody can act. Unclaimed human seats become bots at `start`.
 
 #### `state`
 
@@ -508,7 +511,7 @@ Each wire in `stands` has a `state`:
 {"state": "marked", "wire": null,       "mark": {"wire": "number:3", "exact": false}}
 ```
 
-Everything else is public: the failure counter, the equipment, its uses and lock state, the progress track, the helper cards and whether they are used, the token pool, whose turn it is, and the `log`. A guess shows which own wire the actor named (its place), so a failed guess with `public_claims` pins that wire's type for everybody. A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `stands`. At the end of the game nothing more is revealed.
+Everything else is public: the failure counter, the equipment, its uses and lock state, the progress track, the helper cards and whether they are used, the token pool, whose turn it is, and the `log`. A guess shows the type the actor named; the place of the named own wire is public only when the wire is cut (a hit), so a missed guess never tells the other seats where the actor holds it (`own` is `null` for them; only the actor's own `state` has it). A look with `peek` is public (the `peek` event names actor, target and slot) but never carries the value; only the looking seat sees the wire in its own `stands`. At the end of the game nothing more is revealed.
 
 #### Log events
 
@@ -517,10 +520,10 @@ Every entry has `n` (its position in the log) and `type`. Wires are keys, equipm
 | `type` | Fields | Meaning |
 |---|---|---|
 | `mark` | `actor`, `own`, `wire` | A setup mark: the own wire at `own` got a token showing `wire` (the shown value; under `mark_value: adjacent` it may differ from the wire's own type by one). |
-| `guess` | `actor`, `target`, `own`, `wire`, `hit`, `no_token` | A guess at `target` naming the own wire `own`. `wire` is the named type: always set on a hit, set on a miss only when `public_claims` is on, else `null`. `no_token`: a miss that left the wire face down because the token pool of its value is empty. |
+| `guess` | `actor`, `target`, `own`, `wire`, `hit`, `no_token` | A guess at `target` naming the own wire `own` (`null` on a miss for every seat but the actor). `wire` is the named type: always set on a hit, set on a miss only when `public_claims` is on, else `null`. `no_token`: a miss that left the wire face down because the token pool of its value is empty. |
 | `solo_cut` | `actor`, `wire`, `count` | A solo cut of `count` wires. |
-| `double_guess` | `actor`, `target`, `own`, `wires`, `hit`, `cut`, `no_token` | `own`: the two named own wires. `wires`: the two named keys (on a hit, or when `public_claims` is on), else `null`. `cut`: the type that was cut on a hit (the own wire of that type is cut). |
-| `double_detector` | `actor`, `a`, `b`, `own`, `wire`, `hit`, `cut`, `no_token` | The helper ability. `wire`: the named type (always on a hit, on a miss only when `public_claims` is on). `cut`: the place of the target wire that was cut on a hit. A miss is counted at `a`. |
+| `double_guess` | `actor`, `target`, `own`, `wires`, `hit`, `cut`, `no_token` | `own`: the two named own wires; for other seats only the cut one is set, the rest are `null` (on a miss both). `wires`: the two named keys (on a hit, or when `public_claims` is on), else `null`. `cut`: the type that was cut on a hit (the own wire of that type is cut). |
+| `double_detector` | `actor`, `a`, `b`, `own`, `wire`, `hit`, `cut`, `no_token` | The helper ability. `own` is `null` on a miss for every seat but the actor. `wire`: the named type (always on a hit, on a miss only when `public_claims` is on). `cut`: the place of the target wire that was cut on a hit. A miss is counted at `a`. |
 | `announce` | `actor`, `own`, `wire` | The actor announced one of their own wires (it gets a token when the pool allows). |
 | `parity` | `actor`, `equipment`, `target`, `modulus`, `residue` | `reveal_parity`: the number modulo `modulus` (`null` for a wire without a number). |
 | `compare` | `actor`, `equipment`, `a`, `b`, `or_equal`, `holds` | `compare`: does wire `a` sort below (or, with `or_equal`, equal to) wire `b`? `a` and `b` are places. |
@@ -607,4 +610,4 @@ Errors: `not_your_turn` when another seat is active (also while a bot is), `ille
 | `STATIC_DIR` | `web/dist` (`/app/web/dist` in the image) | Built web client, served when it has an `index.html`. |
 | `ROOM_IDLE_HOURS` | `6` | Idle rooms are removed after this time. |
 | `MAX_ROOMS` | `500` | Most rooms at the same time. |
-| `BOT_DELAY_MS` | `1200` | Pause before each bot move in `wire-coop` rooms, so humans can follow. `0` plays bots at once. |
+| `BOT_DELAY_MS` | `2500` | Pause before each bot move in `wire-coop` rooms, so humans can follow (`civ-draft` bots answer at once). `0` plays bots at once. |

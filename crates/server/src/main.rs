@@ -6,8 +6,9 @@
 //!   an `index.html`,
 //! - `ROOM_IDLE_HOURS` (default 6): idle rooms are removed after this time,
 //! - `MAX_ROOMS` (default 500),
-//! - `BOT_DELAY_MS` (default 1200): pause before each bot move in games with
-//!   step-by-step bots (`wire-coop`); 0 plays them at once.
+//! - `BOT_DELAY_MS` (default 2500): pause before each bot move in games with
+//!   step-by-step bots (`wire-coop`); 0 plays them at once. `civ-draft` bots
+//!   answer at once and ignore it.
 
 use server::{router, AppState, Settings};
 use std::path::PathBuf;
@@ -50,7 +51,7 @@ async fn main() -> std::io::Result<()> {
         room_idle: Duration::from_secs_f64(idle_hours.max(0.01) * 3600.0),
         max_rooms: env_or("MAX_ROOMS", 500),
         static_dir: Some(PathBuf::from(env_or("STATIC_DIR", "web/dist".to_string()))),
-        bot_delay: Duration::from_millis(env_or("BOT_DELAY_MS", 1200)),
+        bot_delay: Duration::from_millis(env_or("BOT_DELAY_MS", 2500)),
     };
     let state = AppState::new(settings.clone());
     tokio::spawn(state.clone().reap_forever(Duration::from_secs(300)));
