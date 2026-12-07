@@ -10,12 +10,19 @@
 //!
 //! Unknown names or unsupported shapes in the data are a bug in the data
 //! files: loading panics with a message naming the offending value.
+//!
+//! The building cards can be replaced at run time by another [`CardSet`]
+//! (e.g. from a card-forge bundle, see [`crate::bundle`]) through
+//! [`lease_cards`]. The built-in `data/cards.json` is the default.
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use crate::game::{HAND_SIZE, MAX_PLAYERS, MIN_PLAYERS};
 
 /// Number of resource kinds (the registry without the currency).
 pub const NUM_RESOURCES: usize = 7;
@@ -540,60 +547,187 @@ fn parse_cards(json: &str) -> Result<Vec<CardDef>, String> {
     Ok(cards)
 }
 
-struct Data {
+/// Checks that every game can be dealt: known ages, guilds in age III and
+/// decks of exactly [`HAND_SIZE`] cards per player. Replaced card data that
+/// fails this would make a game panic.
+fn check_playable(cards: &[CardDef]) -> Result<(), String> {
+    for c in cards {
+        if !(1..=3).contains(&c.age) {
+            return Err(format!(
+                "card {}: age must be 1, 2 or 3, not {}",
+                c.key, c.age
+            ));
+        }
+        if c.category == Category::Guild && c.age != 3 {
+            return Err(format!("guild {} must be an age 3 card", c.key));
+        }
+    }
+    let guilds = cards
+        .iter()
+        .filter(|c| c.category == Category::Guild)
+        .count();
+    for players in MIN_PLAYERS..=MAX_PLAYERS {
+        for age in 1..=3u8 {
+            let mut size = cards
+                .iter()
+                .filter(|c| c.age == age && c.category != Category::Guild)
+                .flat_map(|c| &c.min_players)
+                .filter(|&&min| min as usize <= players)
+                .count();
+            if age == 3 {
+                if guilds < players + 2 {
+                    return Err(format!(
+                        "{players} players need {} guilds, there are {guilds}",
+                        players + 2
+                    ));
+                }
+                size += players + 2;
+            }
+            if size != HAND_SIZE * players {
+                return Err(format!(
+                    "age {age} deals {size} cards to {players} players, needs {}",
+                    HAND_SIZE * players
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A complete, playable list of building cards.
+#[derive(Debug)]
+pub struct CardSet {
     cards: Vec<CardDef>,
-    wonders: Vec<WonderDef>,
     /// Cards with the same key (e.g. the Age I and Age II Loom) are the same
     /// structure: a player may own only one of them.
     structure: Vec<CardId>,
+    /// The list in the `cards.json` shape (names instead of ids).
+    json: serde_json::Value,
 }
 
-fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let cards = parse_cards(include_str!("../data/cards.json"))
-            .unwrap_or_else(|e| panic!("invalid data/cards.json: {e}"));
+impl CardSet {
+    /// Parses a list in the `cards.json` format.
+    pub fn from_cards_json(text: &str) -> Result<CardSet, String> {
+        let cards = parse_cards(text)?;
+        check_playable(&cards)?;
+        let structure = cards
+            .iter()
+            .map(|c| cards.iter().find(|o| o.key == c.key).expect("self").id)
+            .collect();
+        let json = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        Ok(CardSet {
+            cards,
+            structure,
+            json,
+        })
+    }
+
+    /// Reads the cards of a card-forge game bundle (see [`crate::bundle`]).
+    pub fn from_bundle(text: &str) -> Result<CardSet, String> {
+        Self::from_cards_json(&crate::bundle::cards_json(text)?.to_string())
+    }
+
+    /// The cards of this set, indexed by id.
+    pub fn cards(&self) -> &[CardDef] {
+        &self.cards
+    }
+}
+
+/// The compiled-in `data/cards.json`.
+fn builtin_cards() -> &'static CardSet {
+    static BUILTIN: OnceLock<CardSet> = OnceLock::new();
+    BUILTIN.get_or_init(|| {
+        CardSet::from_cards_json(include_str!("../data/cards.json"))
+            .unwrap_or_else(|e| panic!("invalid data/cards.json: {e}"))
+    })
+}
+
+/// The replacement of the built-in cards: null, or a leaked [`CardSet`].
+/// An atomic pointer keeps [`card`] free of locks (simulations call it from
+/// several threads all the time).
+static ACTIVE: AtomicPtr<CardSet> = AtomicPtr::new(std::ptr::null_mut());
+
+fn active() -> &'static CardSet {
+    // SAFETY: the pointer is null or comes from `Box::leak` in `lease_cards`;
+    // leaked sets are never freed or mutated.
+    unsafe { ACTIVE.load(Ordering::Acquire).as_ref() }.unwrap_or_else(builtin_cards)
+}
+
+/// Number of live [`CardsLease`]s. Locked while the active set is replaced.
+static LEASES: Mutex<usize> = Mutex::new(0);
+
+fn leases() -> MutexGuard<'static, usize> {
+    LEASES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps the active cards unchanged while it lives: hold one for as long as a
+/// game that may still look up cards is running.
+#[derive(Debug)]
+pub struct CardsLease(());
+
+impl Drop for CardsLease {
+    fn drop(&mut self) {
+        *leases() -= 1;
+    }
+}
+
+/// Leases the active cards for a new game. Only when no other lease is alive,
+/// `reload` is asked for a new set first, which then becomes the active one.
+/// This is the only way to replace the cards, so they never change under a
+/// leased game. `reload` must not call `lease_cards`.
+pub fn lease_cards(reload: impl FnOnce() -> Option<CardSet>) -> CardsLease {
+    let mut count = leases();
+    if *count == 0 {
+        if let Some(next) = reload() {
+            // An unchanged list is not leaked again.
+            if next.cards != active().cards {
+                // Leaked on purpose: `&'static` references to older sets stay
+                // valid, and changes are rare and small.
+                ACTIVE.store(Box::leak(Box::new(next)), Ordering::Release);
+            }
+        }
+    }
+    *count += 1;
+    CardsLease(())
+}
+
+/// All cards, indexed by id.
+pub fn cards() -> &'static [CardDef] {
+    &active().cards
+}
+
+/// One card by id.
+pub fn card(id: CardId) -> &'static CardDef {
+    &active().cards[id as usize]
+}
+
+/// The active cards in the `cards.json` shape.
+pub fn cards_value() -> &'static serde_json::Value {
+    &active().json
+}
+
+/// All wonder boards, indexed by id.
+pub fn wonders() -> &'static [WonderDef] {
+    static WONDERS: OnceLock<Vec<WonderDef>> = OnceLock::new();
+    WONDERS.get_or_init(|| {
         let wonders: Vec<WonderDef> = serde_json::from_str(include_str!("../data/wonders.json"))
             .unwrap_or_else(|e| panic!("invalid data/wonders.json: {e}"));
         for (i, w) in wonders.iter().enumerate() {
             assert_eq!(w.id as usize, i, "wonder ids must equal their index");
             assert_eq!(w.sides.len(), 2, "wonder {} needs sides A and B", w.id);
         }
-        let structure = cards
-            .iter()
-            .map(|c| cards.iter().find(|o| o.key == c.key).expect("self").id)
-            .collect();
-        Data {
-            cards,
-            wonders,
-            structure,
-        }
+        wonders
     })
-}
-
-/// All cards, indexed by id.
-pub fn cards() -> &'static [CardDef] {
-    &data().cards
-}
-
-/// One card by id.
-pub fn card(id: CardId) -> &'static CardDef {
-    &data().cards[id as usize]
-}
-
-/// All wonder boards, indexed by id.
-pub fn wonders() -> &'static [WonderDef] {
-    &data().wonders
 }
 
 /// One wonder board by id.
 pub fn wonder(id: WonderId) -> &'static WonderDef {
-    &data().wonders[id as usize]
+    &wonders()[id as usize]
 }
 
 /// Structure id of a card: equal for cards that count as the same building.
 pub fn structure(id: CardId) -> CardId {
-    data().structure[id as usize]
+    active().structure[id as usize]
 }
 
 /// Card id by key and age (test and tooling helper).

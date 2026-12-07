@@ -7,6 +7,7 @@
 //! (names, icons, art) is joined later by each card's and wonder's `key`.
 
 pub mod bot;
+pub mod bundle;
 pub mod data;
 pub mod game;
 pub mod lab;
