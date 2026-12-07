@@ -2,7 +2,9 @@
 // the results dashboard. Pure logic first (tested), DOM below.
 
 import { h } from './dom';
-import { labApi, LabError, type LabGame, type LabLimits, type OptionField, type OptionValue, type RunDetail, type Scenario, type Summary } from './lab-api';
+import { labApi, LabError, type CompareResponse, type GamesList, type GamesQuery, type LabGame, type LabLimits, type OptionField, type OptionValue, type RunDetail, type RunInfo, type Scenario, type Summary } from './lab-api';
+import { compareView, gamesView, historyView } from './lab-history';
+import { loadLog } from './lab-log';
 import { histChart, lossShares, meanChart, num, pct, rateChart } from './lab-charts';
 
 // ---- Pure logic ----
@@ -95,6 +97,11 @@ const st = {
   run: null as RunDetail | null,
   error: '',
   timer: 0,
+  runs: [] as RunInfo[],
+  list: null as GamesList | null,
+  query: {} as GamesQuery,
+  compare: null as CompareResponse | null,
+  logEl: null as HTMLElement | null,
   redraw: () => {},
 };
 
@@ -113,6 +120,7 @@ async function loadGames(): Promise<void> {
   try {
     st.games = await labApi.games();
     st.authed = true;
+    void loadRuns();
     if (!st.scenario && st.games.games[0]) selectGame(st.games.games[0]);
   } catch (e) {
     if (e instanceof LabError && e.status === 401) st.authed = false;
@@ -130,6 +138,10 @@ function poll(id: string): void {
       st.run = r;
       st.redraw();
       if (ACTIVE.has(r.status)) st.timer = window.setTimeout(() => poll(id), 1000);
+      else {
+        void loadRuns();
+        if (!st.list) void loadList();
+      }
     })
     .catch((e: unknown) => {
       st.error = errorText(e);
@@ -155,6 +167,74 @@ async function start(): Promise<void> {
     st.error = errorText(e);
     st.redraw();
   }
+}
+
+async function loadRuns(): Promise<void> {
+  try {
+    st.runs = await labApi.runs();
+  } catch (e) {
+    st.error = errorText(e);
+  }
+  st.redraw();
+}
+
+async function loadList(): Promise<void> {
+  const r = st.run;
+  if (!r || ACTIVE.has(r.status)) return;
+  try {
+    st.list = await labApi.runGames(r.id, st.query);
+  } catch (e) {
+    st.list = null;
+    st.error = errorText(e);
+  }
+  st.redraw();
+}
+
+function openRun(info: RunInfo): void {
+  st.run = { ...info, summary: null };
+  st.list = null;
+  st.logEl = null;
+  st.compare = null;
+  st.query = {};
+  st.error = '';
+  st.redraw();
+  poll(info.id);
+}
+
+async function openLog(seed: string): Promise<void> {
+  const g = currentGame();
+  const label = (id: string) => g?.profiles.find((p) => p.id === id)?.label ?? id;
+  try {
+    st.logEl = await loadLog(st.run!.id, seed, label, () => ((st.logEl = null), st.redraw()));
+  } catch (e) {
+    st.error = errorText(e);
+  }
+  st.redraw();
+}
+
+async function runCompare(a: RunInfo, b: RunInfo): Promise<void> {
+  try {
+    st.compare = await labApi.compare(a.id, b.id);
+    st.error = '';
+  } catch (e) {
+    st.error = errorText(e);
+  }
+  st.redraw();
+}
+
+async function removeRun(r: RunInfo): Promise<void> {
+  try {
+    await labApi.remove(r.id);
+    if (st.run?.id === r.id) {
+      st.run = null;
+      st.list = null;
+      st.logEl = null;
+    }
+    st.compare = null;
+  } catch (e) {
+    st.error = errorText(e);
+  }
+  await loadRuns();
 }
 
 // ---- Views ----
@@ -330,7 +410,17 @@ function view(): HTMLElement {
   else if (st.authed === null) body = h('p', 'Ładowanie…');
   else if (!st.authed) body = loginView();
   else if (!st.games || !st.scenario) body = h('p', 'Ładowanie…');
-  else body = h('div.lab-grid', builderView(), st.run ? progressView(st.run) : null, st.run ? dashboard(st.run, currentGame()) : null);
+  else {
+    const game = currentGame();
+    body = h('div.lab-grid', builderView(), st.run ? progressView(st.run) : null, st.run ? dashboard(st.run, game) : null,
+      st.compare ? compareView(st.compare) : null,
+      st.logEl ?? (st.list ? gamesView(st.list, st.query, {
+        profiles: game?.profiles ?? [],
+        onQuery: (q) => ((st.query = q), void loadList()),
+        onOpen: (g) => void openLog(g.seed),
+      }) : null),
+      historyView(st.runs, st.run, { onOpen: openRun, onDelete: (r) => void removeRun(r), onCompare: (a, b) => void runCompare(a, b) }));
+  }
   return h('div.page.lab-page', head, h('main.lab', body));
 }
 
@@ -342,6 +432,7 @@ export function renderLab(root: HTMLElement): void {
   };
   st.redraw();
   if (st.authed === null || (st.authed && !st.games)) void loadGames();
+  if (st.authed) void loadRuns();
 }
 
 export function leaveLab(): void {
