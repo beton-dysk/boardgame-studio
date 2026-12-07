@@ -4,16 +4,22 @@
 //!
 //! Ids and keys are English. Labels and the trace text are Polish; the trace
 //! names wires by numeric registry id only (names come from the theme layer).
+//!
+//! A traced game also carries [`Frames`]: the omniscient table (every wire of
+//! every stand) at the start and the changes of each step.
 
 use crate::bot::{DeductionAgent, RandomAgent, DEFAULT_SAMPLES, DEFAULT_USE_THRESHOLD};
-use crate::data::{EquipmentSet, MissionSet, DEFAULT_MISSION};
-use crate::game::{Action, Config, LossCause, Outcome, SlotRef, WireCoop};
+use crate::data::{EquipmentSet, MissionSet, WireType, DEFAULT_MISSION};
+use crate::game::{
+    Action, Config, Event, LossCause, Mark, Outcome, Slot, SlotRef, SlotState, WireCoop, WireId,
+};
 use crate::sim::step_bound;
-use engine::{play_traced, Agent, Game, PlayError, PlayerId};
+use engine::{play_traced, Agent, Game, PlayError, PlayerId, Trace};
 use lab::{
     Choice, GameLab, GameRecord, MetricDef, OptionField, OptionKind, OutcomeKind, PlayersRange,
     Profile, Scenario, Schema,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Game id in the lab registry.
@@ -179,6 +185,162 @@ fn describe(g: &WireCoop, joint: &[(PlayerId, Action)]) -> String {
     format!("Tura {}: {}", g.turn, parts.join("; "))
 }
 
+/// Version of the [`Frames`] format.
+pub const FRAMES_VERSION: u32 = 1;
+
+/// What a viewer needs to draw a game step by step. It is an omniscient
+/// spectator view: no wire is hidden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frames {
+    pub version: u32,
+    pub setup: FrameSetup,
+    /// The table before the first step.
+    pub initial: FrameTable,
+    /// One frame per decision step, in the order of the trace.
+    pub steps: Vec<Frame>,
+}
+
+/// What never changes during a game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameSetup {
+    pub mission: String,
+    pub players: usize,
+    pub failure_limit: u32,
+    /// Wire types in play; a wire id indexes this list.
+    pub wires: Vec<WireType>,
+    /// Equipment card ids; the `card` of actions and events indexes this list.
+    pub equipment: Vec<String>,
+    /// Helper card ids in play (empty without helpers).
+    pub helpers: Vec<String>,
+    /// The helper card of each seat (an index into `helpers`).
+    pub helper_of: Vec<usize>,
+    /// The seat that holds each stand.
+    pub owners: Vec<PlayerId>,
+    /// The seat that takes the first turn after the setup marks.
+    pub start: PlayerId,
+}
+
+/// The counters of the table.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameStatus {
+    pub failures: u32,
+    pub turn: u32,
+    /// The seat to act next.
+    pub active: PlayerId,
+    pub marking: bool,
+    pub uses_left: Vec<u32>,
+    pub helper_used: Vec<bool>,
+    pub outcome: Option<Outcome>,
+}
+
+/// The whole table at one moment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameTable {
+    pub stands: Vec<Vec<Slot>>,
+    #[serde(flatten)]
+    pub status: FrameStatus,
+}
+
+/// The new content of one place on the stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotChange {
+    pub stand: usize,
+    pub slot: usize,
+    pub wire: WireId,
+    pub state: SlotState,
+    pub mark: Option<Mark>,
+}
+
+/// One step: who did what and what it changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub actor: PlayerId,
+    pub action: Action,
+    /// Log entries added by the step (unredacted).
+    pub events: Vec<Event>,
+    /// Places whose content differs from the previous frame.
+    pub changes: Vec<SlotChange>,
+    /// The counters after the step.
+    #[serde(flatten)]
+    pub status: FrameStatus,
+}
+
+fn status(g: &WireCoop) -> FrameStatus {
+    FrameStatus {
+        failures: g.failures,
+        turn: g.turn,
+        active: g.active,
+        marking: g.marking,
+        uses_left: g.uses_left.clone(),
+        helper_used: g.helper_used.clone(),
+        outcome: g.outcome,
+    }
+}
+
+/// Places that differ. Rows keep their length: a swap exchanges one wire for
+/// one wire.
+fn changes(before: &[Vec<Slot>], after: &[Vec<Slot>]) -> Vec<SlotChange> {
+    let mut out = Vec::new();
+    for (stand, (old, new)) in before.iter().zip(after).enumerate() {
+        for (slot, (a, b)) in old.iter().zip(new).enumerate() {
+            if a != b {
+                out.push(SlotChange {
+                    stand,
+                    slot,
+                    wire: b.wire,
+                    state: b.state,
+                    mark: b.mark,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Rebuilds the frames by applying the traced actions to the starting state.
+/// The number of frames is bounded by the step limit of the game.
+fn frames(mut game: WireCoop, trace: &Trace) -> Result<serde_json::Value, String> {
+    let setup = FrameSetup {
+        mission: game.mission.clone(),
+        players: game.players,
+        failure_limit: game.failure_limit,
+        wires: game.wires.to_vec(),
+        equipment: game.equipment.iter().map(|c| c.id.clone()).collect(),
+        helpers: game.helpers.iter().map(|c| c.id.clone()).collect(),
+        helper_of: game.helper_of.clone(),
+        owners: game.owners.clone(),
+        start: game.start,
+    };
+    let initial = FrameTable {
+        stands: game.stands.clone(),
+        status: status(&game),
+    };
+    let mut steps = Vec::with_capacity(trace.steps.len());
+    for step in &trace.steps {
+        let (Some(&actor), Some(value)) = (step.seats.first(), step.actions.first()) else {
+            return Err("empty trace step".into());
+        };
+        let action: Action = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let stands = game.stands.clone();
+        let logged = game.log.len();
+        game.apply(&[(actor, action)]).map_err(|e| e.to_string())?;
+        steps.push(Frame {
+            actor,
+            action,
+            events: game.log[logged..].to_vec(),
+            changes: changes(&stands, &game.stands),
+            status: status(&game),
+        });
+    }
+    serde_json::to_value(Frames {
+        version: FRAMES_VERSION,
+        setup,
+        initial,
+        steps,
+    })
+    .map_err(|e| e.to_string())
+}
+
 fn selected_equipment(options: &serde_json::Value) -> Result<Vec<String>, String> {
     match options.get("equipment") {
         None | Some(serde_json::Value::Null) => Ok(Vec::new()),
@@ -309,6 +471,7 @@ impl GameLab for WireCoopLab {
             Err(e) => return fail(e.to_string()),
         };
         let max_steps = step_bound(&game, scenario.players);
+        let start = trace.then(|| game.clone());
         let describer: engine::Describe<'_, WireCoop> = &describe;
         let (result, recorded) = play_traced(
             &mut game,
@@ -340,6 +503,10 @@ impl GameLab for WireCoopLab {
             })
             .collect();
         let mut recorded = recorded;
+        let frames = match start.map(|g| frames(g, &recorded)).transpose() {
+            Ok(f) => f,
+            Err(e) => return GameRecord::failed(seed, steps, e, false),
+        };
         if let (true, Some(Outcome::Lost { cause })) = (trace, game.outcome) {
             if let Some(last) = recorded.steps.last_mut() {
                 let t = last.text.get_or_insert_with(String::new);
@@ -358,6 +525,7 @@ impl GameLab for WireCoopLab {
             error: None,
             step_limit: false,
             trace: trace.then_some(recorded),
+            frames,
         }
     }
 }

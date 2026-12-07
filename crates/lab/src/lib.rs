@@ -119,6 +119,10 @@ pub struct GameRecord {
     pub step_limit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<Trace>,
+    /// Game-specific data to draw a replay step by step. Like `trace`, set
+    /// only for traced games, and only by games that support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<serde_json::Value>,
 }
 
 impl GameRecord {
@@ -136,6 +140,7 @@ impl GameRecord {
             error: Some(error),
             step_limit,
             trace: None,
+            frames: None,
         }
     }
 
@@ -157,7 +162,7 @@ pub trait GameLab: Send + Sync {
     /// Plays one game of `scenario` with `seed`. `scenario.profiles` already
     /// holds the per-seat profiles of this game (rotation applied). Failures
     /// are reported in the record, never by panicking. The implementation
-    /// fills `trace` only if `trace` is true.
+    /// fills `trace` and `frames` only if `trace` is true.
     fn run_game(&self, scenario: &Scenario, seed: u64, trace: bool) -> GameRecord;
 }
 
