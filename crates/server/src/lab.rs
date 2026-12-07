@@ -1072,6 +1072,7 @@ async fn game_log(
         drop(lease);
         let mut plain = replay.clone();
         plain.trace = None;
+        plain.frames = None;
         let matches_stored = &plain == stored;
         let current = &work.inner.settings.build_id;
         let mut warnings = Vec::new();

@@ -208,6 +208,7 @@ impl GameLab for CivDraftLab {
             error: None,
             step_limit: false,
             trace: trace.then_some(recorded),
+            frames: None,
         }
     }
 }

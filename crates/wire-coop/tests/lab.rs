@@ -2,7 +2,9 @@
 
 use engine::Game;
 use lab::{run_one, GameLab, OutcomeKind, Scenario};
-use wire_coop::lab::config_from_options;
+use wire_coop::data::EquipmentSet;
+use wire_coop::game::Slot;
+use wire_coop::lab::{config_from_options, Frames, FRAMES_VERSION};
 use wire_coop::{Action, Outcome, WireCoop, WireCoopLab, GAME_ID};
 
 fn scenario(profile: &str, players: usize, games: u64) -> Scenario {
@@ -67,6 +69,54 @@ fn profiles_differ_measurably() {
     assert_ne!(cautious.2, balanced.2, "cautious equals balanced");
     assert_ne!(bold.2, balanced.2, "bold equals balanced");
     assert_ne!(cautious.2, bold.2);
+}
+
+#[test]
+fn frames_reproduce_the_final_result() {
+    let lab = WireCoopLab;
+    let mut sc = scenario("zbalansowany", 3, 1);
+    let equipment: Vec<String> = EquipmentSet::builtin()
+        .equipment
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    sc.options = serde_json::json!({ "equipment": equipment });
+    for i in 0..6 {
+        assert!(run_one(&lab, &sc, i, false).frames.is_none());
+        let record = run_one(&lab, &sc, i, true);
+        assert!(record.completed(), "{:?}", record.error);
+        assert_eq!(record, run_one(&lab, &sc, i, true), "deterministic");
+        let value = record.frames.clone().expect("frames with a trace");
+        let size = value.to_string().len();
+        assert!(size < 512 * 1024, "{size} bytes");
+        let frames: Frames = serde_json::from_value(value).unwrap();
+        assert_eq!(frames.version, FRAMES_VERSION);
+        assert_eq!(frames.steps.len(), record.steps);
+
+        // Redraw the table from the initial state and the changes only.
+        let config = config_from_options(&sc.options, sc.players).unwrap();
+        let mut game = WireCoop::new_game(&config, sc.players, sc.game_seed(i)).unwrap();
+        assert_eq!(frames.initial.stands, game.stands);
+        let mut stands = frames.initial.stands.clone();
+        for frame in &frames.steps {
+            for c in &frame.changes {
+                stands[c.stand][c.slot] = Slot {
+                    wire: c.wire,
+                    state: c.state,
+                    mark: c.mark,
+                };
+            }
+            game.apply(&[(frame.actor, frame.action)]).unwrap();
+            assert_eq!(stands, game.stands);
+        }
+        let last = &frames.steps.last().unwrap().status;
+        assert_eq!(last.outcome, game.outcome);
+        assert_eq!(matches!(last.outcome, Some(Outcome::Won)), !record.winners.is_empty());
+        assert_eq!(f64::from(last.failures), record.metrics[0]["failures"]);
+        assert_eq!(f64::from(last.turn), record.metrics[0]["turns"]);
+        let events: usize = frames.steps.iter().map(|f| f.events.len()).sum();
+        assert_eq!(events, game.log.len());
+    }
 }
 
 #[test]

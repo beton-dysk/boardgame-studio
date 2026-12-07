@@ -190,6 +190,7 @@ impl GameLab for ToyLab {
                     error: None,
                     step_limit: false,
                     trace: tr,
+                    frames: None,
                 }
             }
         }
@@ -452,6 +453,7 @@ fn coop_summary_reports_team_win_rate_and_loss_causes() {
         error: None,
         step_limit: false,
         trace: None,
+        frames: None,
     };
     let mut recs = Vec::new();
     for i in 0..100 {
