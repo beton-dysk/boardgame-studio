@@ -176,6 +176,9 @@ fn adapter_reports_bad_input_as_error_records() {
     assert!(!CivDraftLab.run_game(&sc, 1, false).completed());
     let sc = scenario(2, "balanced", 1);
     assert!(!CivDraftLab.run_game(&sc, 1, false).completed());
+    let mut sc = scenario(4, "balanced", 1);
+    sc.profiles.pop();
+    assert!(!CivDraftLab.run_game(&sc, 1, false).completed());
 }
 
 #[test]

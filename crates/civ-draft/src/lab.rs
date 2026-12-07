@@ -149,6 +149,9 @@ impl GameLab for CivDraftLab {
             Ok(s) => s,
             Err(e) => return fail(e),
         };
+        if scenario.profiles.len() != scenario.players {
+            return fail("need exactly one profile per seat".into());
+        }
         let mut agents: Vec<Box<dyn Agent<CivDraft>>> = Vec::with_capacity(scenario.players);
         for (seat, id) in scenario.profiles.iter().enumerate() {
             let Some(preset) = Preset::from_id(id) else {
