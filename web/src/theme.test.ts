@@ -10,6 +10,10 @@ import {
   slug,
   wonderCardId,
   type DeckCard,
+  chooseDecks,
+  GAME_DECKS,
+  LEGACY_DECKS,
+  resolveStyle,
 } from './theme';
 import type { CardDef } from './types';
 
@@ -151,5 +155,44 @@ describe('tokens', () => {
       { token: 'defeat-1', count: 2 },
     ]);
     expect(militaryTokens(0, 0)).toEqual([]);
+  });
+});
+
+describe('chooseDecks', () => {
+  const published = (ids: string[]) => (id: string) =>
+    ids.includes(id) ? Promise.resolve(id) : Promise.reject(new Error(`unknown deck ${id}`));
+  const game = Object.values(GAME_DECKS) as string[];
+  const legacy = Object.values(LEGACY_DECKS) as string[];
+
+  it('uses the game decks when they are published', async () => {
+    await expect(chooseDecks(published([...game, ...legacy]))).resolves.toEqual({
+      decks: GAME_DECKS,
+      cards: GAME_DECKS.cards,
+    });
+  });
+
+  it('falls back to the whole legacy set when a game deck is missing', async () => {
+    for (const ids of [legacy, [...game.slice(0, 2), ...legacy]]) {
+      await expect(chooseDecks(published(ids))).resolves.toEqual({ decks: LEGACY_DECKS, cards: LEGACY_DECKS.cards });
+    }
+  });
+
+  it('rejects when neither set loads', async () => {
+    await expect(chooseDecks(published([]))).rejects.toThrow();
+  });
+});
+
+describe('resolveStyle', () => {
+  const styles = (...ids: string[]) => ids.map((id) => ({ id }));
+
+  it('keeps a stored basic preference working with the game decks, and back', () => {
+    expect(resolveStyle('basic', styles('neotokyo', 'podstawowy'))).toBe('podstawowy');
+    expect(resolveStyle('podstawowy', styles('neotokyo', 'basic'))).toBe('basic');
+  });
+
+  it('keeps a known style, else takes the first', () => {
+    expect(resolveStyle('anime', styles('podstawowy', 'anime'))).toBe('anime');
+    expect(resolveStyle('', styles('podstawowy', 'anime'))).toBe('podstawowy');
+    expect(resolveStyle('gone', [])).toBe('');
   });
 });

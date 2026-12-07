@@ -1,17 +1,20 @@
 // Join engine ids to card-forge deck cards. Pure functions, no DOM.
 //
-// - Building cards (deck '9tg'): decks written by
+// The decks are those of the card-forge game (GAME_DECKS), or the legacy ones
+// (LEGACY_DECKS) when the game's decks are not published (chooseDecks).
+//
+// - Building cards (`cards` deck): decks written by
 //   crates/civ-draft/tools/gen_deck.py hold one card per copy with the id
 //   `<key slug>-<roman age, lowercase>-<min players>` (deckCardId). Older decks
 //   are joined on the `effect` field (= key slug); when the deck holds several
 //   copies, the one whose `age` ('I'/'II'/'III') and `players` ('3+', '4+', …)
 //   match wins.
-// - Wonder boards (deck '9tg-wonders'): card id `<wonder key slug>-<a|b>`.
-// - Tokens (deck '9tg-tokens'): coin-1, coin-3, victory-1/3/5, defeat-1.
+// - Wonder boards (`wonders` deck): card id `<wonder key slug>-<a|b>`.
+// - Tokens (`tokens` deck): coin-1, coin-3, victory-1/3/5, defeat-1.
 
 import type { CardDef, WonderDef } from './types';
 
-/** Fields of a '9tg' deck card that the join reads. */
+/** Fields of a building deck card that the join reads. */
 export interface DeckCard {
   id: string;
   effect?: string;
@@ -19,6 +22,46 @@ export interface DeckCard {
   players?: string;
   name?: string;
   [field: string]: unknown;
+}
+
+export interface DeckSet {
+  cards: string;
+  wonders: string;
+  tokens: string;
+}
+
+export const GAME_DECKS: DeckSet = {
+  cards: 'dziewiec-twarzy-grupy-buildings',
+  wonders: 'dziewiec-twarzy-grupy-wonders',
+  tokens: 'dziewiec-twarzy-grupy-tokens',
+};
+export const LEGACY_DECKS: DeckSet = { cards: '9tg', wonders: '9tg-wonders', tokens: '9tg-tokens' };
+
+/**
+ * The deck set to use: the game's decks when all three load, else the legacy
+ * ones (never a mix, their style ids differ). Rejects when neither loads.
+ */
+export async function chooseDecks<T>(load: (id: string) => Promise<T>): Promise<{ decks: DeckSet; cards: T }> {
+  const loadSet = async (decks: DeckSet) => {
+    const [cards] = await Promise.all([load(decks.cards), load(decks.wonders), load(decks.tokens)]);
+    return { decks, cards };
+  };
+  try {
+    return await loadSet(GAME_DECKS);
+  } catch {
+    return loadSet(LEGACY_DECKS);
+  }
+}
+
+/** The same style under its other id (legacy decks say 'basic', the game's decks 'podstawowy'). */
+const STYLE_ALIASES: Record<string, string> = { basic: 'podstawowy', podstawowy: 'basic' };
+
+/** The style to show for a stored preference: itself, its alias, else the first one. */
+export function resolveStyle(stored: string, styles: readonly { id: string }[]): string {
+  const has = (id: string | undefined) => styles.some((s) => s.id === id);
+  if (has(stored)) return stored;
+  if (has(STYLE_ALIASES[stored])) return STYLE_ALIASES[stored];
+  return styles[0]?.id ?? '';
 }
 
 /** Lowercase, every run of non-alphanumerics becomes one '-', no '-' at the ends. */
