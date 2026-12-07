@@ -474,7 +474,10 @@ impl LabInner {
             return;
         };
         let records = simulate(game, &scenario, self.settings.threads, &control);
-        let status = if control.cancel.load(Ordering::Relaxed) {
+        // A cancel that arrives after the last game does not change the run.
+        let status = if control.cancel.load(Ordering::Relaxed)
+            && (records.len() as u64) < scenario.games
+        {
             RunStatus::Cancelled
         } else {
             RunStatus::Done
@@ -732,6 +735,13 @@ async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Respon
         return not_found().await;
     };
     let inner = &lab.inner;
+    let headers = req.headers();
+    let cookie = cookie_value(headers, SESSION_COOKIE);
+    // A valid session always passes, so an attacker burning the failure
+    // budget cannot lock out a logged-in user.
+    if cookie.is_some_and(|t| inner.session_ok(t)) {
+        return next.run(req).await;
+    }
     if inner.throttled() {
         return LabError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -740,18 +750,19 @@ async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Respon
         )
         .into_response();
     }
-    let headers = req.headers();
-    let ok = if let Some(p) = headers.get(PASSWORD_HEADER) {
-        inner.password_ok(p.as_bytes())
-    } else if let Some(t) = cookie_value(headers, SESSION_COOKIE) {
-        inner.session_ok(t)
-    } else {
-        // No credentials at all is not a guess: not counted as a failure.
-        return unauthorized();
-    };
-    if !ok {
-        inner.record_fail();
-        return unauthorized();
+    match headers.get(PASSWORD_HEADER) {
+        Some(p) if inner.password_ok(p.as_bytes()) => {}
+        Some(_) => {
+            inner.record_fail();
+            return unauthorized();
+        }
+        None => {
+            // No credentials at all is not a guess; a bad cookie is.
+            if cookie.is_some() {
+                inner.record_fail();
+            }
+            return unauthorized();
+        }
     }
     next.run(req).await
 }

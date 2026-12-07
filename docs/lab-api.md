@@ -36,7 +36,7 @@ The password is the `LAB_PASSWORD` environment variable. Either:
 
 Passwords and session tokens are compared in constant time. The cookie holds a random token, never the password. Sessions live in memory (7 days, at most 64): a server restart logs everybody out.
 
-Failed authentications are rate limited **globally** (the server sits behind a proxy and cannot tell clients apart): after 20 failures within 60 seconds every request, even with the right password, gets `429 too_many_attempts` until the window clears. Requests without any credentials answer `401` and do not count.
+Failed authentications are rate limited **globally** (the server sits behind a proxy and cannot tell clients apart): after 20 failures within 60 seconds every login and password-header request, even with the right password, gets `429 too_many_attempts` until the window clears. Requests carrying a valid session cookie keep working, so an attacker cannot lock out a logged-in user. Requests without any credentials answer `401` and do not count.
 
 ### `POST /api/lab/login`
 

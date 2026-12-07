@@ -214,6 +214,8 @@ async fn login_sets_a_session_cookie_and_logout_ends_it() {
 async fn failed_attempts_are_throttled() {
     let dir = temp_dir("throttle");
     let (_state, app) = app_with(lab_settings(&dir));
+    let ok = send(&app, "POST", "/api/lab/login", None, Some(json!({"password": PASSWORD}))).await;
+    let cookie = ok.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
     for _ in 0..20 {
         let r = send(&app, "GET", "/api/lab/runs", Some("guess"), None).await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
@@ -222,6 +224,13 @@ async fn failed_attempts_are_throttled() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     // Even the right password waits while the window is full.
     assert_eq!(get(&app, "/api/lab/runs").await.status, StatusCode::TOO_MANY_REQUESTS);
+    // A logged-in session is not locked out by someone else's failures.
+    let req = Request::builder()
+        .uri("/api/lab/runs")
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
 }
 
 #[tokio::test]
