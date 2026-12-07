@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 engine = { path = "../engine" }
+lab = { path = "../lab" }
 serde.workspace = true
 serde_json.workspace = true
