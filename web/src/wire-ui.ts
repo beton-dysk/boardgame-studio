@@ -32,6 +32,7 @@ import {
   type WireUi,
 } from './wire';
 import { animate } from './wire-anim';
+import { updateFeed } from './wire-feed';
 import { tableView, tbl, type Picks } from './wire-table';
 import { wireChipSvg, wireDefsSvg } from './wire-svg';
 
@@ -512,5 +513,7 @@ export function renderWireTable(ctx: WireTableCtx): HTMLElement {
     sideDrawer(ctx),
   );
   animate(main, v, ctx.room);
+  // The feed lives outside `main` (the table is redrawn on every state) and keeps its own queue.
+  updateFeed(v, ctx.text, ctx.room);
   return main;
 }

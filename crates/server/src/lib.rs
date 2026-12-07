@@ -58,7 +58,7 @@ impl Default for Settings {
             room_idle: Duration::from_secs(6 * 3600),
             max_rooms: 500,
             static_dir: None,
-            bot_delay: Duration::from_millis(1200),
+            bot_delay: Duration::from_millis(2500),
         }
     }
 }

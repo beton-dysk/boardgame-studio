@@ -42,11 +42,14 @@ fn claims_hold(g: &WireCoop) -> bool {
     let at_wire = |r: wire_coop::SlotRef| g.stands[r.stand][r.slot].wire;
     g.log.iter().all(|ev| match *ev {
         Event::Mark { own, wire, .. } | Event::Announce { own, wire, .. } => at_wire(own) == wire,
-        Event::Guess { own, wire, .. } => wire.is_none_or(|w| at_wire(own) == w),
-        Event::DoubleGuess { own, wires, .. } => {
-            wires.is_none_or(|w| at_wire(own[0]) == w[0] && at_wire(own[1]) == w[1])
+        Event::Guess { own, wire, .. } | Event::DoubleDetector { own, wire, .. } => {
+            wire.is_none_or(|w| own.is_none_or(|o| at_wire(o) == w))
         }
-        Event::DoubleDetector { own, wire, .. } => wire.is_none_or(|w| at_wire(own) == w),
+        Event::DoubleGuess { own, wires, .. } => wires.is_none_or(|w| {
+            own.iter()
+                .zip(w)
+                .all(|(o, w)| o.is_none_or(|o| at_wire(o) == w))
+        }),
         _ => true,
     })
 }
@@ -243,11 +246,11 @@ fn a_public_claim_pins_the_named_own_wire() {
     assert_eq!(k.vars.len(), 4);
     assert_eq!(k.slot(1, 1), SlotKnowledge::Unknown(1));
     // The log says seat 1 failed a guess naming its own wire on stand 1,
-    // slot 1: that wire is a 3 for everybody.
+    // slot 1 (only the actor's own view has the spot): that wire is a 3.
     view.log.push(Event::Guess {
         actor: 1,
         target: at(0, 0),
-        own: at(1, 1),
+        own: Some(at(1, 1)),
         wire: Some(three),
         hit: false,
         no_token: false,

@@ -549,7 +549,7 @@ fn a_double_guess_cuts_the_own_wire_whose_type_matched() {
         vec![Event::DoubleGuess {
             actor: 0,
             target: at(1, 1),
-            own: [at(0, 0), at(0, 1)],
+            own: [Some(at(0, 0)), Some(at(0, 1))],
             wires: Some([one, two]),
             hit: true,
             cut: Some(two),
@@ -557,6 +557,19 @@ fn a_double_guess_cuts_the_own_wire_whose_type_matched() {
         }]
     );
     assert_eq!((g.active, g.turn, g.uses_left.clone()), (1, 1, vec![1]));
+    // Other seats only learn the cut own wire (the 2), not where the other
+    // named wire (the 1) is; the actor sees both.
+    assert!(matches!(
+        g.view(1).log[0],
+        Event::DoubleGuess { own: [None, Some(o)], .. } if o == at(0, 1)
+    ));
+    assert!(matches!(
+        g.view(0).log[0],
+        Event::DoubleGuess {
+            own: [Some(_), Some(_)],
+            ..
+        }
+    ));
 
     // Seat 1 hits through the first named wire: its 3 on stand 3 against the
     // 3 on stand 2; the other named wire (its 1) stays.
@@ -596,11 +609,28 @@ fn a_missed_double_guess_costs_one_failure_and_names_both() {
             ..
         } if w == [one, two]
     ));
-    // Both named own wires are public with their types.
+    // The named types are public, but where the actor holds the wires is
+    // not: other seats see no own spots of a miss.
     let view = g.view(1);
+    assert!(matches!(
+        view.log[0],
+        Event::DoubleGuess {
+            own: [None, None],
+            wires: Some(_),
+            ..
+        }
+    ));
     let k = Knowledge::new(&view);
-    assert_eq!(k.slot(0, 0), SlotKnowledge::Known(one));
-    assert_eq!(k.slot(0, 1), SlotKnowledge::Known(two));
+    assert!(matches!(k.slot(0, 0), SlotKnowledge::Unknown(_)));
+    assert!(matches!(k.slot(0, 1), SlotKnowledge::Unknown(_)));
+    // The actor still sees them.
+    assert!(matches!(
+        g.view(0).log[0],
+        Event::DoubleGuess {
+            own: [Some(_), Some(_)],
+            ..
+        }
+    ));
     // The own wires stay uncut.
     assert_eq!(g.stands[0][0].state, SlotState::Hidden);
     assert_eq!(g.stands[0][1].state, SlotState::Hidden);
@@ -1166,7 +1196,7 @@ fn new_actions_and_events_have_a_stable_json_shape() {
         Event::DoubleGuess {
             actor: 1,
             target: at(0, 0),
-            own: [at(1, 0), at(3, 1)],
+            own: [Some(at(1, 0)), Some(at(3, 1))],
             wires: Some([1, 2]),
             hit: true,
             cut: Some(2),
@@ -1176,7 +1206,7 @@ fn new_actions_and_events_have_a_stable_json_shape() {
             actor: 1,
             a: at(0, 0),
             b: at(0, 1),
-            own: at(1, 0),
+            own: Some(at(1, 0)),
             wire: Some(3),
             hit: false,
             cut: None,

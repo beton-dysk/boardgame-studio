@@ -282,6 +282,43 @@ describe('double detector: two targets on one stand and an own wire', () => {
   });
 });
 
+describe('double detector: select, deselect, block, cancel', () => {
+  const detector = (): ReturnType<typeof initialUi> => setMode(initialUi(), { type: 'detector' });
+
+  it('toggles a picked target by tapping it again', () => {
+    let ui = tapSpot(detector(), LEGAL, at(1, 0));
+    expect(ui.picks).toEqual([at(1, 0)]);
+    ui = tapSpot(ui, LEGAL, at(1, 0));
+    expect(ui.picks).toEqual([]);
+    ui = tapSpot(tapSpot(ui, LEGAL, at(1, 0)), LEGAL, at(1, 1));
+    expect(ui.picks).toEqual([at(1, 0), at(1, 1)]);
+    ui = tapSpot(ui, LEGAL, at(1, 1));
+    expect(ui.picks).toEqual([at(1, 0)]);
+  });
+
+  it('does not reset two picked wires when a third one is tapped', () => {
+    const two = tapSpot(tapSpot(detector(), LEGAL, at(1, 0)), LEGAL, at(1, 1));
+    expect(two.picks).toEqual([at(1, 0), at(1, 1)]);
+    // A wire on another stand that is legal on its own, one that is not legal at all, an own wire's stand.
+    expect(tapSpot(two, LEGAL, at(2, 0))).toBe(two);
+    expect(tapSpot(two, LEGAL, at(2, 1))).toBe(two);
+    expect(tapSpot(two, LEGAL, at(1, 2))).toBe(two);
+    // Only the picked wires stay tappable among the targets.
+    expect(keys(pickable(LEGAL, two).targets)).toEqual(['1:0', '1:1']);
+    // The own wire can still be chosen and changed.
+    const full = tapSpot(two, LEGAL, at(0, 0));
+    expect(readyMove(full, LEGAL)).toMatchObject({ kind: 'double_detector', own: at(0, 0) });
+    expect(tapSpot(full, LEGAL, at(3, 0)).owns).toEqual([at(3, 0)]);
+    expect(tapSpot(full, LEGAL, at(3, 0)).picks).toEqual([at(1, 0), at(1, 1)]);
+  });
+
+  it('cancel (leaving the mode) clears the picks', () => {
+    const full = tapSpot(tapSpot(tapSpot(detector(), LEGAL, at(1, 0)), LEGAL, at(1, 1)), LEGAL, at(0, 0));
+    expect(setMode(full, { type: 'detector' })).toEqual(initialUi());
+    expect(initialUi().picks).toEqual([]);
+  });
+});
+
 describe('equipment interaction', () => {
   it('toggles a mode and drops the picks', () => {
     const on = setMode(tapSpot(initialUi(), LEGAL, at(1, 0)), { type: 'equip', id: 'spy' });
@@ -346,6 +383,30 @@ describe('log texts', () => {
     expect(logText(ev({ type: 'mark', actor: 1, own: at(1, 2), wire: 'number:7' }), text)).toBe(
       'Bot 2 oznaczył swój 3. kabel: 7',
     );
+  });
+
+  it('does not name a place for an own wire that the log hides (a miss seen by another seat)', () => {
+    expect(
+      logText(ev({ type: 'guess', actor: 1, target: at(0, 2), own: null, wire: 'number:8', hit: false, no_token: false }), text),
+    ).toBe('Bot 2 wskazał Twój 3. kabel (stojak 1/2), wybierając jeden ze swoich kabli: 8 – pudło');
+    expect(
+      logText(
+        ev({ type: 'double_guess', actor: 1, target: at(2, 0), own: [null, null], wires: ['number:1', 'number:3'], hit: false, cut: null, no_token: false }),
+        text,
+      ),
+    ).toBe('Bot 2 wskazał podwójnie 1. kabel Bota 3, wybierając dwa swoje kable: 1 lub 3 – pudło');
+    expect(
+      logText(
+        ev({ type: 'double_guess', actor: 1, target: at(2, 0), own: [null, at(1, 0)], wires: ['number:1', 'number:3'], hit: true, cut: 'number:3', no_token: false }),
+        text,
+      ),
+    ).toBe('Bot 2 wskazał podwójnie 1. kabel Bota 3, wybierając swój 1. kabel i drugi swój kabel: 1 lub 3 – trafienie (przecięto 3)');
+    expect(
+      logText(
+        ev({ type: 'double_detector', actor: 1, a: at(0, 0), b: at(0, 1), own: null, wire: 'number:6', hit: false, cut: null, no_token: false }),
+        text,
+      ),
+    ).toBe('Bot 2 użył podwójnego wykrywacza: Twój 1. kabel (stojak 1/2) i Twój 2. kabel (stojak 1/2), wybierając jeden ze swoich kabli: 6 – pudło');
   });
 
   it('describes a bot guess with the own wire it named', () => {

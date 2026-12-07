@@ -663,6 +663,19 @@ fn a_missed_detector_costs_what_a_failed_guess_costs_on_the_first_target() {
             ..
         } if w == one
     ));
+    // The detector's own wire is hidden from other seats on a miss.
+    assert!(matches!(
+        g.view(1).log[0],
+        Event::DoubleDetector {
+            own: None,
+            wire: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(
+        g.view(0).log[0],
+        Event::DoubleDetector { own: Some(_), .. }
+    ));
     // The public facts: the second target is not a 1 either.
     let k_view = g.view(1);
     let k = Knowledge::new(&k_view);
