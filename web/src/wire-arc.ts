@@ -49,6 +49,18 @@ export function arcPositions(n: number, step = ARC_STEP, max = MAX_ARC_SPAN): Ar
 const round = (x: number): number => Math.round(x * 100) / 100;
 
 /**
+ * How far the corner of the most turned stand swings up or down from where it
+ * would be unturned, as a multiple of the stand's width: `sin(angle) / 2` of the
+ * outermost stand (a stand turns around the middle of its bottom edge, so each
+ * half of it swings by half its width times the sine). wire.css multiplies it by
+ * the stand's width to leave exactly that much room above and below the arc.
+ */
+export function arcSwing(positions: ArcPos[]): number {
+  const angle = positions.reduce((m, p) => Math.max(m, Math.abs(p.rotate)), 0);
+  return Math.round((Math.sin((angle * Math.PI) / 180) / 2) * 1000) / 1000;
+}
+
+/**
  * The other players' stands in arc order: clockwise from my seat, so the seat
  * after mine is on the left; the stands of one seat stay next to each other.
  */

@@ -96,18 +96,21 @@ export function snapshot(v: WireView, key = ''): Snapshot {
   };
 }
 
-/** The wires an event pointed at and the own wires it named. */
+const present = (spots: (Spot | null)[]): Spot[] => spots.filter((s): s is Spot => s !== null);
+
+/** The wires an event pointed at and the own wires it named (those the viewer may see). */
 function spotsOf(ev: WireLogEvent): { point: Spot[]; own: Spot[] } {
   switch (ev.type) {
     case 'mark':
     case 'announce':
       return { point: [], own: [ev.own] };
+    // `own` is null for a miss seen by another seat: nothing to show there.
     case 'guess':
-      return { point: [ev.target], own: [ev.own] };
+      return { point: [ev.target], own: present([ev.own]) };
     case 'double_guess':
-      return { point: [ev.target], own: [...ev.own] };
+      return { point: [ev.target], own: present(ev.own) };
     case 'double_detector':
-      return { point: [ev.a, ev.b], own: [ev.own] };
+      return { point: [ev.a, ev.b], own: present([ev.own]) };
     case 'parity':
     case 'peek':
       return { point: [ev.target], own: [] };

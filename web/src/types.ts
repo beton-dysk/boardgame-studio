@@ -288,15 +288,20 @@ export type WireCause = 'failure_limit' | 'hazard' | 'turn_limit' | 'stalemate';
 
 export type WireOutcome = { result: 'won' } | { result: 'lost'; cause: WireCause };
 
+/**
+ * A log event as one seat sees it. `own` (the own wire a guess named) is `null`
+ * for every seat but the actor after a miss: the named type is public, where
+ * the actor holds it is not. For `double_guess` only the cut wire stays set.
+ */
 export type WireLogEvent = { n: number } & (
   | { type: 'mark'; actor: number; own: Spot; wire: WireKey }
-  | { type: 'guess'; actor: number; target: Spot; own: Spot; wire: WireKey | null; hit: boolean; no_token: boolean }
+  | { type: 'guess'; actor: number; target: Spot; own: Spot | null; wire: WireKey | null; hit: boolean; no_token: boolean }
   | { type: 'solo_cut'; actor: number; wire: WireKey; count: number }
   | {
       type: 'double_guess';
       actor: number;
       target: Spot;
-      own: [Spot, Spot];
+      own: [Spot | null, Spot | null];
       wires: [WireKey, WireKey] | null;
       hit: boolean;
       cut: WireKey | null;
@@ -307,7 +312,7 @@ export type WireLogEvent = { n: number } & (
       actor: number;
       a: Spot;
       b: Spot;
-      own: Spot;
+      own: Spot | null;
       wire: WireKey | null;
       hit: boolean;
       cut: Spot | null;

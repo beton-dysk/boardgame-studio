@@ -5,35 +5,27 @@
 import { h } from './dom';
 import { cardBlocks, missionName, playersText, sortMissions } from './games';
 import type { CreateRoomReq } from './net';
-import type { GameInfo, MissionInfo, Spot, WireMove, WireStateMsg, WireView } from './types';
+import type { GameInfo, MissionInfo, WireMove, WireStateMsg } from './types';
 import {
-  announceReady,
-  detectorReady,
   dimmedOwn,
   equipmentHint,
   equipmentName,
   initialUi,
-  isMarking,
   logText,
   nextStep,
   outcomeText,
-  ownText,
   pickable,
-  readyMove,
   ruleNotes,
-  setMode,
-  soloCutWires,
+  soloSpots,
   spotKey,
-  spotText,
-  stepHint,
   turnText,
-  wireText,
   type TextCtx,
   type WireUi,
 } from './wire';
 import { animate } from './wire-anim';
+import { updateFeed } from './wire-feed';
 import { tableView, tbl, type Picks } from './wire-table';
-import { wireChipSvg, wireDefsSvg } from './wire-svg';
+import { wireDefsSvg } from './wire-svg';
 
 export { initialUi };
 
@@ -289,125 +281,6 @@ function marksView(ctx: WireTableCtx): HTMLElement | null {
   );
 }
 
-function ownValue(v: WireView, s: Spot): string | null {
-  const key = v.stands[s.stand]?.[s.slot]?.wire;
-  return key ? wireText(key) : null;
-}
-
-/** What the confirm button says for the current picks. */
-function confirmLabel(ctx: WireTableCtx, ready: WireMove | null): string {
-  const { ui, text, state } = ctx;
-  const v = state.view;
-  if (!ready) {
-    const step = nextStep(ui, state.legal);
-    return step === 'own' ? 'Wybierz swój kabel' : 'Wybierz kabel';
-  }
-  const own = ui.owns.map((o) => `${ownText(text, o)} = ${ownValue(v, o) ?? '?'}`).join(' i ');
-  const target = ui.picks.map((p) => spotText(text, p));
-  switch (ready.kind) {
-    case 'mark':
-      return `Potwierdź: oznacz ${own}`;
-    case 'announce':
-      return `Potwierdź: ujawnij ${own}`;
-    case 'guess':
-      return `Potwierdź: ${target[0]} – ${own}`;
-    case 'double_guess':
-      return `Potwierdź: ${target[0]} – ${own}`;
-    case 'double_detector':
-      return `Potwierdź: ${target.join(' i ')} – ${own}`;
-    case 'compare':
-    case 'swap_wires':
-      return `Potwierdź: ${target.join(' i ')}`;
-    default:
-      return `Potwierdź: ${target[0] ?? 'użyj'}`;
-  }
-}
-
-/** Short lines under the hint: what is picked so far. */
-function pickSummary(ctx: WireTableCtx): HTMLElement | null {
-  const { ui, text, state } = ctx;
-  if (!ui.picks.length && !ui.owns.length) return null;
-  const parts: string[] = [];
-  if (ui.picks.length) parts.push(`Wskazujesz: ${ui.picks.map((p) => spotText(text, p)).join(' i ')}`);
-  if (ui.owns.length) {
-    parts.push(`Twój wybór: ${ui.owns.map((o) => `${ownText(text, o)} (wartość ${ownValue(state.view, o) ?? '?'})`).join(' i ')}`);
-  }
-  return h('p.w-picked', parts.join(' · '));
-}
-
-function actionPanel(ctx: WireTableCtx): HTMLElement | null {
-  const { state, ui, text } = ctx;
-  const v = state.view;
-  if (v.outcome || v.active !== v.player) {
-    if (!v.outcome && v.active !== null) {
-      const hint = v.marking ? 'Czekasz, aż pozostali oznaczą swoje kable.' : 'Czekasz na swoją kolej.';
-      return h('section.w-action.idle', h('p.hint', `${turnText(v, text)}… ${hint}`));
-    }
-    return null;
-  }
-  const legal = state.legal;
-  const cancel = h('button', { type: 'button', class: 'w-cancel', onclick: () => ctx.setUi(initialUi()) }, 'Anuluj');
-  const ready = readyMove(ui, legal);
-  const confirm = h(
-    'button.primary.w-confirm',
-    { type: 'button', disabled: !ready, onclick: () => ready && ctx.act(ready) },
-    confirmLabel(ctx, ready),
-  );
-  const idle = ui.picks.length === 0 && ui.owns.length === 0;
-  const plainGuess = ui.mode.type === 'guess' && !isMarking(legal);
-  const parts: (HTMLElement | null)[] = [
-    h('p.w-hint', { 'data-step': nextStep(ui, legal) }, stepHint(ui, legal, v.equipment)),
-    pickSummary(ctx),
-  ];
-  if (plainGuess && idle) {
-    parts.push(soloCutBar(ctx), detectorBar(ctx), announceBar(ctx));
-  } else {
-    parts.push(confirm, idle && isMarking(legal) ? null : cancel);
-  }
-  return h('section.w-action.mine', parts);
-}
-
-function soloCutBar(ctx: WireTableCtx): HTMLElement | null {
-  const wires = soloCutWires(ctx.state.legal);
-  if (!wires.length) return null;
-  return h(
-    'div.w-solo',
-    h('span.stat-label', 'Przetnij samodzielnie (masz wszystkie sztuki):'),
-    h(
-      'div.w-values',
-      wires.map((key) => {
-        const el = h('button', {
-          type: 'button',
-          class: 'w-solo-cut',
-          title: `Przetnij wszystkie kable ${wireText(key)}`,
-          'data-wire': key,
-          onclick: () => ctx.act({ kind: 'solo_cut', wire: key }),
-        });
-        el.innerHTML = wireChipSvg(key);
-        return el;
-      }),
-    ),
-  );
-}
-
-function detectorBar(ctx: WireTableCtx): HTMLElement | null {
-  if (!detectorReady(ctx.state.legal)) return null;
-  return h(
-    'button',
-    { type: 'button', class: 'w-detector', onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'detector' })) },
-    'Użyj podwójnego wykrywacza (pomocnik)',
-  );
-}
-
-function announceBar(ctx: WireTableCtx): HTMLElement | null {
-  if (!announceReady(ctx.state.legal)) return null;
-  return h(
-    'button',
-    { type: 'button', class: 'w-announce', onclick: () => ctx.setUi(setMode(ctx.ui, { type: 'announce' })) },
-    'Ujawnij swój kabel',
-  );
-}
-
 function logView(ctx: WireTableCtx): HTMLElement {
   const v = ctx.state.view;
   const lines = [...v.log].reverse();
@@ -491,7 +364,7 @@ export function renderWireTable(ctx: WireTableCtx): HTMLElement {
     owns: ok.owns,
     glowOwn: mineNow && nextStep(ctx.ui, legal) !== 'target',
     dim: mineNow ? dimmedOwn(v, ctx.ui, legal) : new Set<string>(),
-    sel: new Set([...ctx.ui.picks, ...ctx.ui.owns].map(spotKey)),
+    sel: new Set([...ctx.ui.picks, ...ctx.ui.owns, ...(ctx.ui.mode.type === 'solo' ? soloSpots(v, ctx.ui.mode.wire) : [])].map(spotKey)),
   };
   const missionTitle = ctx.mission ? missionName(ctx.mission) : v.mission;
   const defs = h('div.w-defs');
@@ -508,9 +381,10 @@ export function renderWireTable(ctx: WireTableCtx): HTMLElement {
     endView(ctx),
     marksView(ctx),
     tableView(ctx, picks),
-    actionPanel(ctx),
     sideDrawer(ctx),
   );
   animate(main, v, ctx.room);
+  // The feed lives outside `main` (the table is redrawn on every state) and keeps its own queue.
+  updateFeed(v, ctx.text, ctx.room);
   return main;
 }
