@@ -141,6 +141,31 @@ fn the_die_does_not_go_with_the_fuse_or_a_red_hunt() {
     }
 }
 
+#[test]
+fn a_not_mark_follows_its_wire_through_a_swap() {
+    let cards = r#"{"equipment": [{"id": "swap", "uses": 1, "effect": {"type": "swap_wires"}}]}"#;
+    let rules = r#""rules": {"value_die": true, "setup_marks": false, "helpers": false}"#;
+    let mut g = deal(&with_cards(config(rules), cards));
+    set_die(&mut g, 3);
+    // Seat 1's 4 is marked "not 3", then swapped for seat 2's 3.
+    g.stands[1][1].not_values = 1 << 3;
+    let swap = Action::SwapWires {
+        card: 0,
+        a: at(1, 1),
+        b: at(2, 1),
+    };
+    act(&mut g, 0, swap).unwrap();
+    let marked: Vec<_> = g
+        .stands
+        .iter()
+        .flatten()
+        .filter(|s| s.not_values != 0)
+        .collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].wire, wire(&g, "number:4"));
+    assert!(Knowledge::new(&g.view(0)).consistent);
+}
+
 // ---- bet ----
 
 #[test]

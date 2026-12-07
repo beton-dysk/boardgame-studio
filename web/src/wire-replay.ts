@@ -121,11 +121,12 @@ export function stateAt(frames: Frames, k: number): ReplayState {
   const marked = Array<boolean>(players).fill(false);
   const peeked = Array.from({ length: players }, () => new Set<string>());
   let status: FrameStatus = frames.initial;
+  // Followed event by event: one step can swap stands twice.
+  const owners = [...(frames.initial.owners ?? frames.setup.owners)];
   for (const step of frames.steps.slice(0, clampPosition(frames, k))) {
     for (const c of step.changes) stands[c.stand][c.slot] = { wire: c.wire, state: c.state, mark: c.mark };
     for (const ev of step.events) {
       const actor = ev.actor as number;
-      const owners = status.owners ?? frames.setup.owners;
       if (ev.type === 'ability' && ev.target) peeked[actor]?.add(`${(ev.target as Spot).stand}:${(ev.target as Spot).slot}`);
       if (ev.type === 'crossed') {
         // What was peeked moves with the wire.
@@ -138,9 +139,11 @@ export function stateAt(frames: Frames, k: number): ReplayState {
       }
       if (ev.type === 'stand_swap') {
         // Whoever gave a stand away remembers its wires.
-        for (const s of [ev.a as number, ev.b as number]) {
+        const [a, b] = [ev.a as number, ev.b as number];
+        for (const s of [a, b]) {
           stands[s].forEach((_, slot) => peeked[owners[s]]?.add(`${s}:${slot}`));
         }
+        [owners[a], owners[b]] = [owners[b], owners[a]];
       }
       if (ev.type === 'announce') announced[actor] = true;
       if (ev.type === 'mark') marked[actor] = true;

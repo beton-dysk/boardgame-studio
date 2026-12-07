@@ -2082,9 +2082,13 @@ impl WireCoop {
             }
             Action::SwapWires { card, a, b } => {
                 self.uses_left[card] -= 1;
-                let (wa, wb) = (self.wire_at(a), self.wire_at(b));
-                self.stands[a.stand][a.slot].wire = wb;
-                self.stands[b.stand][b.slot].wire = wa;
+                // The whole slot moves, so a `not X` mark stays with its wire.
+                let (sa, sb) = (
+                    self.stands[a.stand][a.slot],
+                    self.stands[b.stand][b.slot],
+                );
+                self.stands[a.stand][a.slot] = sb;
+                self.stands[b.stand][b.slot] = sa;
                 self.sort_stand(a.stand);
                 self.sort_stand(b.stand);
                 self.peeks
