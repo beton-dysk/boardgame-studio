@@ -252,7 +252,7 @@ function standTray(
     h('b', stand.title),
     stand.active && !v.outcome ? h('span.badge.turn', 'ruch') : null,
     stand.announced && stand.index === 1 ? h('span.badge.ann', 'ujawnił(a)') : null,
-    stand.mine && !opts.zoomPanel
+    stand.mine && !opts.zoomPanel && !ctx.spectator
       ? h(
           'span.w-legend',
           h('i.lg.priv', { title: 'Wartości kabli w tacy widzisz tylko Ty' }, 'tylko Ty'),
@@ -292,7 +292,7 @@ function standTray(
 
 /** Whose helper card it is, for captions: "Ty", the name of a player or "Bot 2". */
 function helperOwner(hp: WireHelper, ctx: WireTableCtx): string {
-  if (hp.seat === ctx.state.view.player) return 'Ty';
+  if (hp.seat === ctx.state.view.player && !ctx.spectator) return 'Ty';
   return ctx.text.isBot(hp.seat) ? `Bot ${hp.seat + 1}` : ctx.text.name(hp.seat);
 }
 
@@ -585,7 +585,7 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
     tbl.helpersOpen = false;
   }
   const seats = v.announced.length;
-  const stands = buildStands(v, ctx.text.name);
+  const stands = buildStands(v, ctx.text.name, ctx.spectator);
   const others = arcOrder(stands, v.player, seats);
   const mine = myStands(stands, v.player);
   const pos = arcPositions(others.length);

@@ -86,7 +86,7 @@ export function outcomeText(r: GameRecord): string {
 // ---- View ----
 
 /** Builds the viewer for a loaded log. `onClose` returns to the games list. */
-export function logView(log: GameLog, profileLabel: (id: string) => string, onClose: () => void): HTMLElement {
+export function logView(log: GameLog, profileLabel: (id: string) => string, onClose: () => void, onReplay?: (log: GameLog) => void): HTMLElement {
   const rec = log.record;
   const steps = rec.trace?.steps ?? [];
   let i = 0;
@@ -96,7 +96,8 @@ export function logView(log: GameLog, profileLabel: (id: string) => string, onCl
     const counts = actingCounts(steps, i, rec.scores.length);
     const go = (n: number) => { i = clampStep(n, steps.length); draw(); };
     box.replaceChildren(...[
-      h('div.row', h('h3', `Gra ${rec.index + 1}, ziarno ${log.seed}`), h('button.secondary', { onclick: onClose }, 'Wróć do listy')),
+      h('div.row', h('h3', `Gra ${rec.index + 1}, ziarno ${log.seed}`), rec.frames && onReplay ? h('button', { onclick: () => onReplay(log) }, 'Odtwórz') : null,
+        h('button.secondary', { onclick: onClose }, 'Wróć do listy')),
       log.warning ? h('p.lab-warn', log.warning) : null,
       log.build_id !== log.run_build_id && !log.warning ? h('p.lab-warn', `Zapis z wersji ${log.run_build_id}, odtworzenie w ${log.build_id}.`) : null,
       !log.matches_stored ? h('p.lab-warn', 'Odtworzona gra różni się od zapisanej.') : null,
@@ -131,6 +132,6 @@ export function logView(log: GameLog, profileLabel: (id: string) => string, onCl
 }
 
 /** Loads a log and resolves to its view, or rejects with the API error. */
-export async function loadLog(runId: string, seed: string, profileLabel: (id: string) => string, onClose: () => void): Promise<HTMLElement> {
-  return logView(await labApi.log(runId, seed), profileLabel, onClose);
+export async function loadLog(runId: string, seed: string, profileLabel: (id: string) => string, onClose: () => void, onReplay?: (log: GameLog) => void): Promise<HTMLElement> {
+  return logView(await labApi.log(runId, seed), profileLabel, onClose, onReplay);
 }

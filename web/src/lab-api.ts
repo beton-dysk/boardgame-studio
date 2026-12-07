@@ -84,6 +84,8 @@ export interface GameRecord {
   margin: number | null;
   interesting: Interesting | null;
   trace?: { steps: TraceStep[] } | null;
+  /** Replay frames (wire-coop logs only), see wire-replay.ts. */
+  frames?: unknown;
 }
 export interface GamesList { run_id: string; total: number; offset: number; limit: number; games: GameRecord[] }
 export interface GamesQuery {

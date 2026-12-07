@@ -30,3 +30,17 @@
 .lab-table tr.sel { background: rgba(79, 124, 172, 0.12); }
 .lab-table td.up { color: #4a9a5a; }
 .lab-table td.down { color: #c0563b; }
+
+/* Replay of a game on the wire table (wire-replay.ts). */
+.lab-replay-head, .lab-replay-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.lab-replay-head b { margin-right: auto; overflow-wrap: anywhere; }
+.lab-replay-controls input[type='range'] { flex: 1 1 10rem; min-width: 0; }
+.lab-replay-controls button { min-width: 2.75rem; min-height: 2.75rem; }
+.lab-replay-count { font-variant-numeric: tabular-nums; }
+.lab-replay-status { margin: 0; font-weight: 600; }
+/* The page scrolls here, so the table takes its natural height. */
+.lab-replay-table { min-width: 0; }
+.lab-replay .w-rules-btn { display: none; }
+.lab-replay-log { position: relative; flex: none; max-height: 12rem; overflow-y: auto; margin: 0; padding-left: 2.5rem; }
+.lab-replay-log li { cursor: pointer; padding: 0.15rem 0.4rem; }
+.lab-replay-log li.current { background: rgba(79, 124, 172, 0.3); font-weight: 600; }
