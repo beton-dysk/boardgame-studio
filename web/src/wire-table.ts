@@ -25,7 +25,7 @@ import {
   type SlotModel,
   type StandModel,
 } from './wire';
-import { arcOrder, arcPositions, myStands } from './wire-arc';
+import { arcOrder, arcPositions, arcSwing, myStands } from './wire-arc';
 import {
   FAILURES_ID,
   POOL_ID,
@@ -46,7 +46,7 @@ import {
   missionCardModel,
   missionCardSvg,
 } from './wire-cards';
-import { wireChipSvg, wireSvg, type Orient } from './wire-svg';
+import { cutPieceSvg, wireChipSvg, wireSvg, type Orient } from './wire-svg';
 import { buildTrack, fuseSvg, trackSvg } from './wire-track';
 import type { WireTableCtx } from './wire-ui';
 
@@ -91,6 +91,11 @@ const svgSpan = (cls: string, svg: string): HTMLElement => {
 
 // ---- Wires, mark slots and stands ----
 
+/**
+ * The mark slot in front of a wire. It only shows something when a token lies in
+ * it (an empty slot keeps its room, so the cut wires of one stand stay in a line,
+ * but draws nothing: new players do not have to guess what it is for).
+ */
 function markSlot(slot: SlotModel): HTMLElement {
   const m = slot.mark;
   const el = h(
@@ -100,10 +105,29 @@ function markSlot(slot: SlotModel): HTMLElement {
       'data-stand': slot.stand,
       'data-slot': slot.slot,
       'data-mark': m ? (m.value ?? m.key) : undefined,
-      title: m ? `Żeton: ${wireText(m.key)}${m.fuzzy ? ' (±1)' : ''}${m.differs ? ' – inny niż Twój kabel' : ''}` : 'Miejsce na żeton',
+      title: m ? `Żeton: ${wireText(m.key)}${m.fuzzy ? ' (±1)' : ''}${m.differs ? ' – inny niż Twój kabel' : ''}` : undefined,
+      'aria-hidden': m ? undefined : 'true',
     },
   );
   if (m) el.innerHTML = infoTokenSvg({ value: m.value, exact: !m.fuzzy, glyph: m.value === null ? parseWire(m.key).label : undefined });
+  return el;
+}
+
+/**
+ * A cut wire lies in front of the tray (public: everybody sees it), aligned with
+ * the pocket it came from. The lane is empty (and invisible) for an uncut wire.
+ */
+function cutLane(slot: SlotModel, idPrefix: string): HTMLElement {
+  const cut = slot.state === 'cut' && slot.wire !== null;
+  const el = h(`div.w-cut${cut ? '.has' : '.empty'}`, {
+    id: idPrefix ? `${idPrefix}-cut-${slot.stand}-${slot.slot}` : `cut-${slot.stand}-${slot.slot}`,
+    'data-stand': slot.stand,
+    'data-slot': slot.slot,
+    'data-cut': cut ? slot.wire!.key : undefined,
+    title: cut ? `Przecięty kabel: ${wireText(slot.wire!.key)}` : undefined,
+    'aria-hidden': cut ? undefined : 'true',
+  });
+  if (cut) el.innerHTML = cutPieceSvg(slot.wire!.key);
   return el;
 }
 
@@ -139,13 +163,13 @@ function wireButton(
   };
   if (slot.wire) attrs['data-wire'] = slot.wire.key;
   const art = h('span.w-art');
-  art.innerHTML = wireSvg({ key: slot.wire?.key ?? null, state: slot.state, mine: slot.mine, peeked: slot.peeked, inSlot: true }, orient);
+  art.innerHTML = wireSvg({ key: slot.wire?.key ?? null, state: slot.state, mine: slot.mine, peeked: slot.peeked, inSlot: true, stub: true }, orient);
   const tappable = marks.target || marks.own;
   if (tappable) {
     attrs.type = 'button';
     attrs.onclick = () => ctx.setUi(tapSpot(ctx.ui, ctx.state.legal, { stand: slot.stand, slot: slot.slot }));
   }
-  return h(tappable ? 'button' : 'div', attrs, art, h('span.w-no', String(slot.slot + 1)));
+  return h(tappable ? 'button' : 'div', attrs, art);
 }
 
 /** The mini helper card in the head of another seat's stand. */
@@ -168,6 +192,28 @@ function miniHelper(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
       },
     },
     flip(helperCardSvg(helperCardModel(hp), 'front'), helperCardSvg(helperCardModel(hp), 'back'), hp.used),
+  );
+}
+
+/** The helper card of a seat in the zoomed stand: big, with its name, whether it is used and what it does. */
+function zoomedHelper(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
+  const model = helperCardModel(hp);
+  const who = ctx.text.isBot(hp.seat) ? `Bot ${hp.seat + 1}` : ctx.text.name(hp.seat);
+  return h(
+    `figure.w-zoom-helper${hp.used ? '.used' : ''}`,
+    {
+      id: `z-${helperId(hp.seat)}`,
+      'data-seat': hp.seat,
+      'data-helper': hp.id,
+      'data-used': hp.used ? '1' : '0',
+      title: `${who}: ${hp.name} (${hp.used ? 'użyty' : 'gotowy'}) – ${hp.description}`,
+    },
+    h('div.w-card', { onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx) }, flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used)),
+    h(
+      'figcaption',
+      h('b', hp.name),
+      h(`span.w-used-badge${hp.used ? '.used' : '.ready'}`, hp.used ? 'użyty' : 'gotowy'),
+    ),
   );
 }
 
@@ -201,6 +247,13 @@ function standTray(
     h('b', stand.title),
     stand.active && !v.outcome ? h('span.badge.turn', 'ruch') : null,
     stand.announced && stand.index === 1 ? h('span.badge.ann', 'ujawnił(a)') : null,
+    stand.mine && !opts.zoomPanel
+      ? h(
+          'span.w-legend',
+          h('i.lg.priv', { title: 'Wartości kabli w tacy widzisz tylko Ty' }, 'tylko Ty'),
+          h('i.lg.pub', { title: 'Przecięte kable przed tacą i żetony widzą wszyscy' }, 'widzą wszyscy'),
+        )
+      : null,
     h('span.w-count', { title: 'Kable do przecięcia' }, `${stand.uncut}`),
     showHelper ? miniHelper(helper, ctx) : null,
   );
@@ -216,8 +269,10 @@ function standTray(
     );
     const slot = markSlot(s);
     if (prefix) slot.id = `${prefix}-${slot.id}`;
-    // The mark slot is in front of the wire: below it on my stand, on my side of the table above it across.
-    return h(`div.w-cell${s.slot === 0 ? '.first' : ''}`, orient === 'up' ? [wire, slot] : [slot, wire]);
+    const cut = cutLane(s, prefix);
+    // In front of the tray lie the cut wire and then the mark slot: below the tray
+    // on my stand, on the owner's side (above the tray) across the table.
+    return h(`div.w-cell${s.slot === 0 ? '.first' : ''}`, orient === 'up' ? [wire, cut, slot] : [slot, cut, wire]);
   });
   return h(
     `section.w-stand.o-${orient}${stand.mine ? '.mine' : ''}${stand.active ? '.active' : ''}`,
@@ -463,6 +518,10 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
       ),
     ),
   );
+  // Numbers for wire.css to size the cells and to leave room for the turned stands (see arcSwing).
+  arc.style.setProperty('--wires', String(others.reduce((n, s) => n + s.slots.length, 0)));
+  arc.style.setProperty('--stand-wires', String(others.reduce((n, s) => Math.max(n, s.slots.length), 0)));
+  arc.style.setProperty('--swing', String(arcSwing(pos)));
 
   const usable = v.active === v.player && !v.outcome ? usableEquipment(ctx.state.legal) : new Set<string>();
   const myHelper = v.helpers.find((x) => x.seat === v.player);
@@ -485,11 +544,15 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
   );
   const big = tbl.zoomed === null ? undefined : stands.find((s) => s.stand === tbl.zoomed);
   if (big) {
+    const close = () => ((tbl.zoomed = null), ctx.setUi(ctx.ui));
+    const zoomHelper = v.helpers.find((hp) => hp.seat === big.seat);
     stage.append(
+      // A panel (not a full-screen cover): the wires in it can still be tapped and the action bar stays reachable.
       h(
         'section.w-overlay.w-zoom',
-        h('div.w-zoom-head', h('b', 'Powiększenie'), h('button', { type: 'button', onclick: () => ((tbl.zoomed = null), ctx.setUi(ctx.ui)) }, 'Zamknij')),
-        standTray(big, false, picks, ctx, { idPrefix: 'z', zoomPanel: true }),
+        { 'aria-label': `Powiększony stojak: ${big.title}` },
+        h('div.w-zoom-head', h('b', `Powiększenie: ${big.title}`), h('button', { type: 'button', onclick: close }, 'Zamknij')),
+        h('div.w-zoom-body', standTray(big, false, picks, ctx, { idPrefix: 'z', zoomPanel: true }), zoomHelper ? zoomedHelper(zoomHelper, ctx) : null),
       ),
     );
   } else {

@@ -13,7 +13,7 @@ import {
   standId,
   wireId,
 } from './wire-anim';
-import { wireSvg } from './wire-svg';
+import { cutPieceSvg, wireSvg } from './wire-svg';
 
 const slot = (state: WireSlot['state'], wire: string | null): WireSlot => ({ state, wire });
 const at = (stand: number, slot: number): Spot => ({ stand, slot });
@@ -107,15 +107,33 @@ describe('wires', () => {
 
   it('draws a wire turned to a side with its labels upright', () => {
     const up = wireSvg({ key: 'number:7', state: 'hidden', mine: true });
-    expect(up).toContain('viewBox="0 0 40 100"');
+    expect(up).toContain('viewBox="0 0 40 80"');
     expect(up).not.toContain('<g transform');
     const side = wireSvg({ key: 'number:7', state: 'hidden', mine: true }, 'right');
-    expect(side).toContain('viewBox="0 0 100 40"');
-    expect(side).toContain('translate(100 0) rotate(90)');
-    expect(side).toContain('rotate(-90 20 82)');
+    expect(side).toContain('viewBox="0 0 80 40"');
+    expect(side).toContain('translate(80 0) rotate(90)');
+    expect(side).toContain('rotate(-90 20 64)');
     const top = wireSvg({ key: 'number:7', state: 'hidden', mine: true }, 'down');
-    expect(top).toContain('rotate(180 20 50)');
+    expect(top).toContain('rotate(180 20 40)');
     expect(top).toContain('>7<');
+  });
+
+  it('leaves only a stub and an empty outline in the tray where a wire was cut', () => {
+    const stub = wireSvg({ key: 'number:7', state: 'cut', stub: true });
+    expect(stub).not.toContain('>7<');
+    expect(stub).toContain('stroke-dasharray');
+    expect(stub.match(/<ellipse/g)).toHaveLength(1);
+    // An uncut wire has no stub even when asked for one.
+    expect(wireSvg({ key: 'number:7', state: 'hidden', mine: true, stub: true })).toContain('>7<');
+  });
+
+  it('draws the cut wire lying in front of the tray with its value large', () => {
+    const piece = cutPieceSvg('number:7');
+    expect(piece).toContain('>7<');
+    expect(piece.match(/<ellipse/g)).toHaveLength(2);
+    expect(piece).toContain('w-cut-svg');
+    expect(cutPieceSvg('hazard:6.5')).toContain('url(#wc-haz)');
+    expect(cutPieceSvg('neutral:6.25')).toContain('url(#wc-neu)');
   });
 });
 
