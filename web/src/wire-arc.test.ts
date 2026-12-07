@@ -1,11 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import type { StandModel } from './wire';
-import { arcOrder, arcPositions, arcSpan, MAX_ARC_SPAN, myStands, wireCellWidth } from './wire-arc';
+import { arcOrder, arcPositions, arcSpan, arcSwing, MAX_ARC_SPAN, myStands, wireCellWidth } from './wire-arc';
 
 const stand = (stand: number, seat: number): StandModel =>
   ({ stand, seat, name: `s${seat}`, mine: false, active: false, announced: false, index: 1, count: 1, title: '', slots: [], uncut: 0 }) as StandModel;
 
 describe('the arc of the opponents', () => {
+  it('works out how far the turned stands swing, from the outermost angle', () => {
+    expect(arcSwing(arcPositions(0))).toBe(0);
+    expect(arcSwing(arcPositions(1))).toBe(0);
+    // Two stands turn by 10 degrees, three by 20, four or more by 30: sin(angle) / 2.
+    expect(arcSwing(arcPositions(2))).toBeCloseTo(0.0868, 3);
+    expect(arcSwing(arcPositions(3))).toBeCloseTo(0.171, 3);
+    expect(arcSwing(arcPositions(4))).toBeCloseTo(0.25, 3);
+    expect(arcSwing(arcPositions(7))).toBeCloseTo(0.25, 3);
+  });
+
+
   it('spans at most 60 degrees whatever the number of stands', () => {
     for (let n = 0; n <= 8; n++) {
       const pos = arcPositions(n);

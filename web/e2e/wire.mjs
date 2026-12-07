@@ -29,7 +29,10 @@
 // there with BASE=http://localhost:8099 (set CHROME=<path to a chromium binary>
 // when the browser is installed elsewhere). The script is copied next to
 // node_modules because ESM resolves packages from the script's own directory.
-// Set ONLY=desktop or ONLY=phone to run one device (the lobby test always runs).
+// Set ONLY=desktop, ONLY=phone or ONLY=sizes to run one part (the lobby test always runs).
+// `sizes` plays a 4-player game at 1920x1080, 1745x982, 1536x864 (a 1080p screen
+// at Windows scaling 100/110/125%), 1366x768 and on a phone, checks that no sectors
+// overlap and that a zoomed stand is really bigger.
 // Screenshots go to $OUT (default /e2e/out), as JPEG to keep them small.
 
 import { chromium, devices } from 'playwright';
@@ -45,9 +48,21 @@ function check(cond, msg) {
   console.log(`ok - ${msg}`);
 }
 
+/**
+ * CSS viewports of a 1080p screen at Windows display scaling 100%, 110% and 125%
+ * (1920x1080, 1745x982, 1536x864) and a small laptop (1366x768).
+ */
+const SIZES = ['1920x1080', '1745x982', '1536x864', '1366x768'];
+
 const DEVICES = {
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
   phone: { ...devices['iPhone 13'], deviceScaleFactor: 2 },
+  ...Object.fromEntries(
+    SIZES.map((s) => {
+      const [width, height] = s.split('x').map(Number);
+      return [`desktop-${s}`, { viewport: { width, height }, deviceScaleFactor: 1 }];
+    }),
+  ),
 };
 
 /** Screenshot of a page (the viewport) or of an element, as JPEG. */
@@ -90,6 +105,20 @@ async function tap(loc, timeout = 3000) {
     }
   }
   await loc.click({ timeout: 1500, force: true });
+}
+
+/**
+ * Opens the zoom of the first stand on the arc. A tap toggles the zoom, so a
+ * retried click (the table redrew under the first one) could close it again:
+ * click once, look, and only then try again.
+ */
+async function openZoom(page) {
+  for (let i = 0; i < 6; i++) {
+    if (await page.locator('section.w-zoom').count()) return;
+    await page.locator('.w-arc .w-stand-head b').first().click({ timeout: 2000, force: true }).catch(() => {});
+    await page.waitForTimeout(250);
+  }
+  await page.locator('section.w-zoom').waitFor({ timeout: 3000 });
 }
 
 /** Creates a room from the Kable lobby and starts the game; returns once the table is up. */
@@ -296,7 +325,7 @@ async function plainTurn(page) {
  * Plays until the end screen. `onTurn(n)` runs at the start of my n-th turn
  * and may take the turn itself (return true). Otherwise a plain turn is played.
  */
-async function playToEnd(page, { onTurn } = {}) {
+async function playToEnd(page, { onTurn, stop } = {}) {
   let turns = 0;
   const deadline = Date.now() + 170_000;
   while (Date.now() < deadline) {
@@ -305,6 +334,7 @@ async function playToEnd(page, { onTurn } = {}) {
       await page.waitForTimeout(100);
       continue;
     }
+    if (stop && (await stop())) return turns;
     turns++;
     try {
       const handled = onTurn ? await onTurn(turns) : false;
@@ -418,7 +448,7 @@ async function playGame(browser, { players, device, full = false, equipment = []
   check(marksLeft === 24 - players, `${players} tokens left the pool (${marksLeft} of 24 left)`);
 
   // Tapping another player's stand zooms it; the button closes the zoom.
-  await tap(page.locator('.w-arc .w-stand-head b').first());
+  await openZoom(page);
   await page.locator('section.w-zoom').waitFor();
   check((await page.locator('section.w-zoom .w-wire').count()) === (await page.locator('.w-arc .w-stand').first().locator('.w-wire').count()), 'the zoomed stand shows all its wires');
   await shot(page, device, `${tag}-zoomed-stand`);
@@ -553,6 +583,159 @@ async function playGame(browser, { players, device, full = false, equipment = []
   await context.close();
 }
 
+/**
+ * The sectors of the table (the rotated stands of the others, the middle, the
+ * edge cards, my seat, the pool tab) must not overlap, the stands must stay inside
+ * the felt and nothing inside a stand may spill over. Rotated stands are compared
+ * as real quadrilaterals (a bounding box of a turned stand overlaps its neighbour
+ * although the stands do not touch).
+ */
+async function checkNoOverlap(page, label) {
+  const problems = await page.evaluate(() => {
+    const quadOf = (el) => {
+      const prev = el.style.transform;
+      el.style.transform = 'none';
+      const r = el.getBoundingClientRect();
+      el.style.transform = prev;
+      const cs = getComputedStyle(el);
+      const m = new DOMMatrix(cs.transform === 'none' ? undefined : cs.transform);
+      const [ox, oy] = cs.transformOrigin.split(' ').map(parseFloat);
+      const cx = r.left + ox;
+      const cy = r.top + oy;
+      return [
+        [r.left, r.top],
+        [r.right, r.top],
+        [r.right, r.bottom],
+        [r.left, r.bottom],
+      ].map(([x, y]) => {
+        const p = m.transformPoint(new DOMPoint(x - cx, y - cy));
+        return { x: p.x + cx, y: p.y + cy };
+      });
+    };
+    const axes = (q) =>
+      q.map((p, i) => {
+        const n = q[(i + 1) % q.length];
+        const len = Math.hypot(n.x - p.x, n.y - p.y) || 1;
+        return { x: -(n.y - p.y) / len, y: (n.x - p.x) / len };
+      });
+    const hit = (a, b) => {
+      for (const ax of [...axes(a), ...axes(b)]) {
+        const proj = (q) => {
+          const d = q.map((p) => p.x * ax.x + p.y * ax.y);
+          return [Math.min(...d), Math.max(...d)];
+        };
+        const [a0, a1] = proj(a);
+        const [b0, b1] = proj(b);
+        if (a1 <= b0 + 1 || b1 <= a0 + 1) return false;
+      }
+      return true;
+    };
+    const items = [];
+    const add = (name, el) => el && el.getClientRects().length && items.push({ name, el, q: quadOf(el) });
+    document.querySelectorAll('.w-arc .w-stand').forEach((el) => add(`arc stand ${el.dataset.stand}`, el));
+    document.querySelectorAll('.w-mine-stands .w-stand').forEach((el) => add(`my stand ${el.dataset.stand}`, el));
+    add('middle', document.querySelector('.w-centre'));
+    add('edge', document.querySelector('.w-edge'));
+    add('my helper', document.querySelector('.w-helper.mine'));
+    add('pool tab', document.querySelector('.w-pool-tab'));
+    const out = [];
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        if (hit(items[i].q, items[j].q)) out.push(`${items[i].name} overlaps ${items[j].name}`);
+      }
+    }
+    const stage = document.querySelector('.w-stage').getBoundingClientRect();
+    for (const it of items.filter((x) => x.name.includes('stand'))) {
+      const out2 = it.q.some((p) => p.x < stage.left - 1 || p.x > stage.right + 1 || p.y < stage.top - 1 || p.y > stage.bottom + 1);
+      if (out2) out.push(`${it.name} leaves the table`);
+    }
+    for (const s of document.querySelectorAll('.w-stand')) {
+      const w = s.querySelector('.w-wires');
+      if (w && w.scrollWidth > w.clientWidth + 1) out.push(`wires of stand ${s.dataset.stand} spill over (${w.scrollWidth} > ${w.clientWidth})`);
+    }
+    return out;
+  });
+  check(problems.length === 0, `no sector overlaps at ${label}${problems.length ? `: ${problems.join('; ')}` : ''}`);
+}
+
+/**
+ * The table at several screen sizes: the sectors must not overlap and the page
+ * must fit (no scroll on a desktop, no sideways scroll on a phone); then a
+ * zoomed stand is really bigger than on the arc. Screenshots go to
+ * wire-<size>-table.jpg and wire-<size>-zoomed-stand.jpg.
+ */
+async function sizesGame(browser, device) {
+  console.log(`\n== sizes: ${device} ==`);
+  const { context, page, errors } = await newPage(browser, device);
+  await page.goto(`${BASE}/g/wire-coop`);
+  await page.locator('select[name=mission]').waitFor();
+  await createRoom(page, { seats: 4 });
+  await checkNoOverlap(page, `${device} (start)`);
+  await setupMark(page);
+  const cuts = () => page.locator('.w-stage .w-wire.cut').count();
+  await playToEnd(page, { stop: async () => (await cuts()) >= 3 });
+  await page.waitForTimeout(600);
+  const phone = device === 'phone';
+  await checkNoOverlap(page, `${device} (mid-game)`);
+  if (!phone) {
+    const scroll = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+    check(scroll <= 1, `the desktop table does not scroll the page at ${device} (${scroll}px over)`);
+  } else {
+    const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(over <= 1, `the phone page does not scroll sideways (${over}px)`);
+  }
+  // Cut wires lie in front of the tray: the tray keeps a gap (a stub), the cut piece is below it on my stand.
+  const nCut = await cuts();
+  if (nCut) {
+    check((await page.locator('.w-cut.has').count()) === nCut, `every cut wire lies in front of its tray (${nCut})`);
+    const geo = await page.evaluate(() => {
+      const c = document.querySelector('.w-stand.mine .w-cell .w-cut.has');
+      if (!c) return null;
+      const cell = c.closest('.w-cell');
+      return { wire: cell.querySelector('.w-wire').getBoundingClientRect(), cut: c.getBoundingClientRect(), stub: cell.querySelector('.w-wire svg text') === null };
+    });
+    if (geo) check(geo.cut.top >= geo.wire.bottom - 1 && geo.stub, 'my cut wire lies below its tray, the tray has a gap (no value left in it)');
+  }
+  check((await page.locator('.w-no').count()) === 0, 'the wires carry no position numbers');
+  const look = await page.evaluate(() => {
+    const empty = [...document.querySelectorAll('.w-mark.empty')];
+    // The turn highlight must sit on the (turned) stand, not on the straight zone around it: try both classes on.
+    const zone = document.querySelector('.w-arc .w-zone.z-top');
+    const stand = zone.querySelector('.w-stand');
+    const had = [zone.classList.contains('active'), stand.classList.contains('active')];
+    zone.classList.add('active');
+    stand.classList.add('active');
+    const out = { zone: getComputedStyle(zone).boxShadow, stand: getComputedStyle(stand).boxShadow, standTilted: getComputedStyle(stand).transform !== 'none' };
+    if (!had[0]) zone.classList.remove('active');
+    if (!had[1]) stand.classList.remove('active');
+    return { emptyHidden: empty.length > 0 && empty.every((e) => getComputedStyle(e).visibility === 'hidden'), ...out };
+  });
+  check(look.emptyHidden, 'empty mark slots draw nothing');
+  check(look.zone === 'none' && look.stand !== 'none', 'the turn highlight is on the stand (it turns with it), not on the straight zone');
+  await shot(page, device, '4p-table');
+  if (phone) {
+    await page.locator('.w-stage').scrollIntoViewIfNeeded();
+    await shot(page.locator('.w-stage'), device, '4p-table-full');
+  }
+  // Zoom: the cells of the zoomed stand are clearly bigger than on the arc, helper and state are readable.
+  const small = await page.locator('.w-arc .w-stand').first().locator('.w-wire').first().boundingBox();
+  await openZoom(page);
+  await page.locator('section.w-zoom').waitFor();
+  const big = await page.locator('section.w-zoom .w-wire').first().boundingBox();
+  check(big.width >= small.width * 1.5, `the zoomed stand is bigger (${Math.round(small.width)} -> ${Math.round(big.width)}px per wire)`);
+  check((await page.locator('section.w-zoom .w-zoom-helper .w-used-badge').count()) === 1, 'the zoom shows the helper card and whether it is used');
+  const fits = await page.evaluate(() => {
+    const z = document.querySelector('section.w-zoom').getBoundingClientRect();
+    return z.bottom <= innerHeight && z.right <= innerWidth + 1 && document.querySelector('section.w-zoom').scrollWidth <= document.querySelector('section.w-zoom').clientWidth + 1;
+  });
+  check(fits, 'the zoom panel fits the screen');
+  await shot(page, device, '4p-zoomed-stand');
+  await tap(page.locator('section.w-zoom button:has-text("Zamknij")'));
+  await page.locator('section.w-zoom').waitFor({ state: 'detached', timeout: 5000 });
+  check(errors.length === 0, `no page errors (${errors.join('; ')})`);
+  await context.close();
+}
+
 const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
 const want = (d) => !ONLY || ONLY === d;
 const CARDS = ['example-spyglass', 'example-parity-probe', 'example-twin-guess'];
@@ -563,6 +746,10 @@ try {
   if (want('phone')) await playGame(browser, { players: 3, device: 'phone', full: true, equipment: CARDS });
   if (want('desktop')) await playGame(browser, { players: 4, device: 'desktop' });
   if (want('phone')) await playGame(browser, { players: 4, device: 'phone' });
+  if (want('sizes')) {
+    for (const s of SIZES) await sizesGame(browser, `desktop-${s}`);
+    await sizesGame(browser, 'phone');
+  }
 } finally {
   await browser.close();
 }
