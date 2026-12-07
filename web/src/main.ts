@@ -6,6 +6,8 @@
 import './tokens.css';
 import './style.css';
 import './wire.css';
+import './lab.css';
+import { leaveLab, renderLab } from './lab';
 import { forge, type Forge } from './cardforge';
 import { h } from './dom';
 import { DEFAULT_GAME, isGameId, roomGame, TABS, tabOf, wireGame, type GameTab } from './games';
@@ -95,6 +97,10 @@ function currentTab(): GameTab {
 }
 
 // ---- Routing ----
+
+function isLabPath(): boolean {
+  return /^\/lab\/?$/.test(location.pathname);
+}
 
 function roomCodeFromPath(): string | null {
   const m = /^\/r\/([A-Za-z0-9]{5})\/?$/.exec(location.pathname);
@@ -235,6 +241,11 @@ function toast(r: RoomState, text: string): void {
 function render(): void {
   const scroll = window.scrollY;
   const hand = root.querySelector('.hand')?.scrollLeft ?? 0;
+  if (isLabPath()) {
+    renderLab(root);
+    return;
+  }
+  leaveLab();
   root.replaceChildren();
   const r = app.room;
   if (!r) root.append(homeView());
@@ -277,6 +288,7 @@ function header(title: string, extra?: Node | null, game: GameId = DEFAULT_GAME,
     withTabs ? tabsNav(game) : null,
     h('div.title', title),
     extra ?? null,
+    h('a.lab-link', { href: '/lab', onclick: (e: Event) => (e.preventDefault(), navigate('/lab')) }, 'Lab'),
     styleSwitch(),
   );
 }

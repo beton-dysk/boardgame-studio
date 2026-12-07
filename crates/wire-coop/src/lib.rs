@@ -18,8 +18,10 @@ pub mod bot;
 pub mod data;
 pub mod game;
 pub mod knowledge;
+pub mod lab;
 pub mod sim;
 
+pub use lab::{Risk, WireCoopLab, GAME_ID};
 pub use bot::{DeductionAgent, RandomAgent};
 pub use data::{
     CutCondition, DataError, Effect, Equipment, EquipmentSet, Helper, HelperEffect, HelperSet,

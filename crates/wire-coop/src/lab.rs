@@ -1,0 +1,363 @@
+//! Adapter that plugs Wire Co-op into the generic simulation [`lab`]: schema
+//! (mission, equipment, risk profiles, metrics) and `run_game`, reusing the
+//! bots and the step bound of [`crate::sim`].
+//!
+//! Ids and keys are English. Labels and the trace text are Polish; the trace
+//! names wires by numeric registry id only (names come from the theme layer).
+
+use crate::bot::{DeductionAgent, RandomAgent, DEFAULT_SAMPLES, DEFAULT_USE_THRESHOLD};
+use crate::data::{EquipmentSet, MissionSet, DEFAULT_MISSION};
+use crate::game::{Action, Config, LossCause, Outcome, SlotRef, WireCoop};
+use crate::sim::step_bound;
+use engine::{play_traced, Agent, Game, PlayError, PlayerId};
+use lab::{
+    Choice, GameLab, GameRecord, MetricDef, OptionField, OptionKind, OutcomeKind, PlayersRange,
+    Profile, Scenario, Schema,
+};
+use std::collections::BTreeMap;
+
+/// Game id in the lab registry.
+pub const GAME_ID: &str = "wire-coop";
+
+/// The Wire Co-op game for the lab.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WireCoopLab;
+
+/// A risk profile: how readily a seat spends equipment and how hard it thinks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    Cautious,
+    Balanced,
+    Bold,
+    Random,
+}
+
+impl Risk {
+    pub const ALL: [Risk; 4] = [Risk::Cautious, Risk::Balanced, Risk::Bold, Risk::Random];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Risk::Cautious => "ostrozny",
+            Risk::Balanced => "zbalansowany",
+            Risk::Bold => "odwazny",
+            Risk::Random => "losowy",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Risk> {
+        Risk::ALL.into_iter().find(|r| r.id() == id)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Risk::Cautious => "Ostrożny",
+            Risk::Balanced => "Zbalansowany",
+            Risk::Bold => "Odważny",
+            Risk::Random => "Losowy",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Risk::Cautious => {
+                "Sięga po sprzęt i pomocników już przy niepewnym typie, a przed ruchem \
+                 sprawdza wiele możliwych układów."
+            }
+            Risk::Balanced => {
+                "Domyślny styl: sprzęt tylko wtedy, gdy trafienie jest wyraźnie wątpliwe."
+            }
+            Risk::Bold => {
+                "Oszczędza sprzęt, strzela nawet przy niewielkiej pewności i rzadziej \
+                 analizuje układy."
+            }
+            Risk::Random => "Wybiera dowolny dozwolony ruch. Punkt odniesienia dla pozostałych.",
+        }
+    }
+
+    /// The bot of this profile for one seat.
+    fn agent(self, seed: u64) -> Box<dyn Agent<WireCoop>> {
+        match self {
+            Risk::Cautious => Box::new(DeductionAgent::with_samples(seed, 128).with_threshold(0.8)),
+            Risk::Balanced => Box::new(
+                DeductionAgent::with_samples(seed, DEFAULT_SAMPLES)
+                    .with_threshold(DEFAULT_USE_THRESHOLD),
+            ),
+            Risk::Bold => Box::new(DeductionAgent::with_samples(seed, 24).with_threshold(0.2)),
+            Risk::Random => Box::new(RandomAgent::new(seed)),
+        }
+    }
+}
+
+fn metric(id: &str, label: &str, unit: &str) -> MetricDef {
+    MetricDef {
+        id: id.into(),
+        label: label.into(),
+        unit: unit.into(),
+        higher_is_better: false,
+    }
+}
+
+fn cause_text(cause: LossCause) -> &'static str {
+    match cause {
+        LossCause::FailureLimit => "limit porażek",
+        LossCause::Hazard => "drut kończący grę",
+        LossCause::TurnLimit => "limit tur",
+        LossCause::Stalemate => "impas",
+    }
+}
+
+fn place(r: SlotRef) -> String {
+    format!("stanowisko {}, miejsce {}", r.stand + 1, r.slot + 1)
+}
+
+/// Type id of an own wire.
+fn own_id(g: &WireCoop, r: SlotRef) -> String {
+    g.stands
+        .get(r.stand)
+        .and_then(|s| s.get(r.slot))
+        .map_or_else(|| "?".to_string(), |s| s.wire.to_string())
+}
+
+/// Polish description of the joint action at one step, with wire ids only.
+fn describe(g: &WireCoop, joint: &[(PlayerId, Action)]) -> String {
+    let parts: Vec<String> = joint
+        .iter()
+        .map(|&(p, a)| {
+            let what = match a {
+                Action::Mark { own } => format!("oznacza własny drut ({})", place(own)),
+                Action::MarkAs { own, shown } => {
+                    format!("oznacza własny drut ({}) jako typ {shown}", place(own))
+                }
+                Action::Guess { target, own } => format!(
+                    "wskazuje drut ({}) i nazywa typ {}",
+                    place(target),
+                    own_id(g, own)
+                ),
+                Action::SoloCut { wire } => format!("tnie samotnie wszystkie druty typu {wire}"),
+                Action::DoubleGuess {
+                    card,
+                    target,
+                    own,
+                    other,
+                } => format!(
+                    "używa karty sprzętu {card}: wskazuje drut ({}) i nazywa typ {} lub {}",
+                    place(target),
+                    own_id(g, own),
+                    own_id(g, other)
+                ),
+                Action::DoubleDetector { a, b, own } => format!(
+                    "używa podwójnego detektora: wskazuje druty ({}) i ({}), nazywa typ {}",
+                    place(a),
+                    place(b),
+                    own_id(g, own)
+                ),
+                Action::Announce { own } => {
+                    format!("ogłasza typ {} własnego drutu", own_id(g, own))
+                }
+                Action::RevealParity { card, target } => format!(
+                    "używa karty sprzętu {card}: pyta o parzystość drutu ({})",
+                    place(target)
+                ),
+                Action::Compare { card, a, b } => format!(
+                    "używa karty sprzętu {card}: porównuje druty ({}) i ({})",
+                    place(a),
+                    place(b)
+                ),
+                Action::SwapWires { card, a, b } => format!(
+                    "używa karty sprzętu {card}: zamienia druty ({}) i ({})",
+                    place(a),
+                    place(b)
+                ),
+                Action::Peek { card, target } => format!(
+                    "używa karty sprzętu {card}: zagląda w drut ({})",
+                    place(target)
+                ),
+            };
+            format!("Gracz {} {what}", p + 1)
+        })
+        .collect();
+    format!("Tura {}: {}", g.turn, parts.join("; "))
+}
+
+fn selected_equipment(options: &serde_json::Value) -> Result<Vec<String>, String> {
+    match options.get("equipment") {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| "equipment must be a list of ids".to_string())
+            })
+            .collect(),
+        Some(_) => Err("equipment must be a list of ids".into()),
+    }
+}
+
+/// Builds the game config from the scenario options (built-in data).
+pub fn config_from_options(options: &serde_json::Value, players: usize) -> Result<Config, String> {
+    let missions = MissionSet::builtin();
+    let id = options
+        .get("mission")
+        .and_then(|v| v.as_str())
+        .unwrap_or(DEFAULT_MISSION);
+    let mission = missions
+        .get(id)
+        .ok_or_else(|| format!("unknown mission {id}"))?
+        .clone();
+    if players < mission.players.min || players > mission.players.max {
+        return Err(format!(
+            "mission {id} needs {}..={} players",
+            mission.players.min, mission.players.max
+        ));
+    }
+    let set = EquipmentSet::builtin();
+    let cards = selected_equipment(options)?
+        .iter()
+        .map(|c| {
+            set.get(c)
+                .cloned()
+                .ok_or_else(|| format!("unknown equipment {c}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Config::new(mission).with_equipment(cards))
+}
+
+impl GameLab for WireCoopLab {
+    fn id(&self) -> &'static str {
+        GAME_ID
+    }
+
+    fn describe(&self) -> Schema {
+        let missions = MissionSet::builtin();
+        let equipment = EquipmentSet::builtin();
+        Schema {
+            game: GAME_ID.into(),
+            outcome: OutcomeKind::Coop,
+            players: PlayersRange { min: 2, max: 5 },
+            options: vec![
+                OptionField {
+                    id: "mission".into(),
+                    label: "Misja".into(),
+                    description: "Misja do rozegrania; liczba graczy musi mieścić się w jej \
+                                  zakresie."
+                        .into(),
+                    kind: OptionKind::Enum {
+                        choices: missions
+                            .missions
+                            .iter()
+                            .map(|m| Choice {
+                                id: m.id.clone(),
+                                label: m.title.clone().unwrap_or_else(|| m.id.clone()),
+                            })
+                            .collect(),
+                        default: DEFAULT_MISSION.into(),
+                    },
+                },
+                OptionField {
+                    id: "equipment".into(),
+                    label: "Sprzęt zespołu".into(),
+                    description: "Karty sprzętu dostępne drużynie w tej grze.".into(),
+                    kind: OptionKind::Multi {
+                        choices: equipment
+                            .equipment
+                            .iter()
+                            .map(|c| Choice {
+                                id: c.id.clone(),
+                                label: c.id.clone(),
+                            })
+                            .collect(),
+                        default: Vec::new(),
+                    },
+                },
+            ],
+            profiles: Risk::ALL
+                .iter()
+                .map(|r| Profile {
+                    id: r.id().into(),
+                    label: r.label().into(),
+                    description: r.description().into(),
+                })
+                .collect(),
+            metrics: vec![
+                metric("failures", "Porażki drużyny", "szt."),
+                metric("turns", "Liczba tur", "tur"),
+            ],
+        }
+    }
+
+    fn run_game(&self, scenario: &Scenario, seed: u64, trace: bool) -> GameRecord {
+        let fail = |error: String| GameRecord::failed(seed, 0, error, false);
+        if scenario.profiles.len() != scenario.players {
+            return fail("need exactly one profile per seat".into());
+        }
+        let config = match config_from_options(&scenario.options, scenario.players) {
+            Ok(c) => c,
+            Err(e) => return fail(e),
+        };
+        let mut agents: Vec<Box<dyn Agent<WireCoop>>> = Vec::with_capacity(scenario.players);
+        for (seat, id) in scenario.profiles.iter().enumerate() {
+            let Some(risk) = Risk::from_id(id) else {
+                return fail(format!("unknown profile {id}"));
+            };
+            // Same per-seat seeds as `sim::agents`.
+            let agent_seed = seed.wrapping_mul(1_000_003).wrapping_add(seat as u64 + 1);
+            agents.push(risk.agent(agent_seed));
+        }
+        let mut game = match WireCoop::new_game(&config, scenario.players, seed) {
+            Ok(g) => g,
+            Err(e) => return fail(e.to_string()),
+        };
+        let max_steps = step_bound(&game, scenario.players);
+        let describer: engine::Describe<'_, WireCoop> = &describe;
+        let (result, recorded) = play_traced(
+            &mut game,
+            &mut agents,
+            max_steps,
+            trace.then_some(describer),
+        );
+        let steps = recorded.steps.len();
+        let scores = match result {
+            Ok(scores) => scores,
+            Err(PlayError::TooLong) => {
+                return GameRecord::failed(seed, steps, "step limit".into(), true)
+            }
+            Err(e) => return GameRecord::failed(seed, steps, e.to_string(), false),
+        };
+        let (winners, outcome) = match game.outcome {
+            Some(Outcome::Won) => ((0..scenario.players).collect(), "won".to_string()),
+            Some(Outcome::Lost { cause }) => (Vec::new(), cause.as_str().to_string()),
+            None => {
+                return GameRecord::failed(seed, steps, "game ended without an outcome".into(), false)
+            }
+        };
+        let metrics = (0..scenario.players)
+            .map(|_| {
+                BTreeMap::from([
+                    ("failures".to_string(), f64::from(game.failures)),
+                    ("turns".to_string(), f64::from(game.turn)),
+                ])
+            })
+            .collect();
+        let mut recorded = recorded;
+        if let (true, Some(Outcome::Lost { cause })) = (trace, game.outcome) {
+            if let Some(last) = recorded.steps.last_mut() {
+                let t = last.text.get_or_insert_with(String::new);
+                t.push_str(&format!(" | Porażka: {}", cause_text(cause)));
+            }
+        }
+        GameRecord {
+            seed,
+            index: 0,
+            profiles: Vec::new(),
+            scores,
+            metrics,
+            winners,
+            outcome,
+            steps,
+            error: None,
+            step_limit: false,
+            trace: trace.then_some(recorded),
+        }
+    }
+}

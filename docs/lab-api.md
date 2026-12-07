@@ -1,0 +1,249 @@
+# Lab API
+
+The simulation lab runs batches of bot games (`crates/lab`, adapters `civ-draft` and `wire-coop`) in the background and serves the results as JSON under `/api/lab`. It is the contract for the lab web client. The game server (`docs/protocol.md`) is unaffected.
+
+- **Disabled by default.** Without `LAB_PASSWORD` every `/api/lab/*` path answers `404`.
+- **Password gate.** Every route except `login` and `logout` needs the password or a session cookie (see [Authentication](#authentication)).
+- **One job at a time.** Runs are queued and executed one after another; a run spreads its games over `LAB_THREADS` threads.
+- **Persistence.** Each finished run is one file `LAB_DATA_DIR/<id>.json` with the run info, the summary and the game **records** (never traces). Runs survive a restart; runs that were queued or running at shutdown are lost. A single game's trace is re-created on demand by replaying it from its seed (see [log](#get-apilabrunsidgamesseedlog)).
+- All bodies are JSON. Texts meant for people (verdicts, labels, trace texts) are Polish; ids and keys are English.
+- **Big numbers:** game seeds are full `u64` values. A client must read them losslessly (e.g. as strings or `BigInt`, JavaScript's `number` is exact only up to 2^53) and use them verbatim in the log URL.
+
+## Errors
+
+Every error has the same shape:
+
+```json
+{"type": "error", "code": "bad_request", "message": "games must be at most 20000"}
+```
+
+| status | `code` | when |
+| --- | --- | --- |
+| 400 | `bad_request` | invalid scenario, query or body |
+| 401 | `unauthorized` | missing or wrong password / session |
+| 404 | `not_found` | lab disabled, unknown path, run or game |
+| 409 | `conflict` | the run is in the wrong state (still running, already finished, ...) |
+| 429 | `too_many_attempts` | too many failed logins, see below |
+| 429 | `queue_full` | `POST /runs` while 10 runs already wait |
+| 500 | `internal` | e.g. the run file cannot be read |
+
+## Authentication
+
+The password is the `LAB_PASSWORD` environment variable. Either:
+
+- send it in every request as the header `X-Lab-Password: <password>` (scripts, tests), or
+- `POST /api/lab/login` once and let the browser send the session cookie.
+
+Passwords and session tokens are compared in constant time. The cookie holds a random token, never the password. Sessions live in memory (7 days, at most 64): a server restart logs everybody out.
+
+Failed authentications are rate limited **globally** (the server sits behind a proxy and cannot tell clients apart): after 20 failures within 60 seconds every login and password-header request, even with the right password, gets `429 too_many_attempts` until the window clears. Requests carrying a valid session cookie keep working, so an attacker cannot lock out a logged-in user. Requests without any credentials answer `401` and do not count.
+
+### `POST /api/lab/login`
+
+Body `{"password": "..."}`. `200 {"ok": true}` and `Set-Cookie: lab_session=<token>; Path=/api/lab; Max-Age=604800; HttpOnly; SameSite=Strict` (plus `Secure` when `X-Forwarded-Proto: https`). Wrong password: `401`.
+
+### `POST /api/lab/logout`
+
+Forgets the session and clears the cookie. `200 {"ok": true}`.
+
+## Endpoints
+
+### `GET /api/lab/games`
+
+Schemas of all games plus the server limits. A UI builds the scenario form from `games` without game-specific code.
+
+```json
+{
+  "games": [
+    {
+      "game": "wire-coop",
+      "outcome": "coop",
+      "players": {"min": 2, "max": 5},
+      "options": [
+        {"id": "mission", "label": "...", "description": "...", "type": "enum",
+         "choices": [{"id": "example-basic", "label": "..."}], "default": "example-basic"}
+      ],
+      "profiles": [{"id": "ostrozny", "label": "...", "description": "..."}],
+      "metrics": [{"id": "failures", "label": "...", "unit": "", "higher_is_better": false}]
+    }
+  ],
+  "limits": {"max_games": 20000, "max_runs": 30, "max_queue": 10, "threads": 3},
+  "build_id": "5f59bf3"
+}
+```
+
+`outcome` is `competitive` or `coop`. Option `type` is `enum`, `int` (`min`, `max`, `default`), `bool` or `multi` (see `crates/lab/src/schema.rs`).
+
+### `POST /api/lab/runs`
+
+Queues a run. The body is a scenario:
+
+```json
+{
+  "game": "wire-coop",
+  "players": 3,
+  "options": {},
+  "profiles": ["ostrozny", "odwazny", "odwazny"],
+  "seat_rotation": true,
+  "games": 500,
+  "seed": 42
+}
+```
+
+`profiles` has one id per seat. With `seat_rotation` the profile list is rotated by the game index so every profile sits in every seat equally often. The game with index `i` is played with seed `game_seed(seed, i)`; two runs with the same `seed` and `games` play the same deals, which is what [compare](#get-apilabcomparea-b) needs.
+
+`202` with the run info (status `queued`). `400` for an unknown game, wrong player count, unknown profile, `games` of 0 or above `limits.max_games`. `429 queue_full` when 10 runs already wait.
+
+Run info:
+
+```json
+{
+  "id": "19b2c0a1d3f04a7",
+  "status": "queued",
+  "created_at": 1765100000,
+  "started_at": null,
+  "finished_at": null,
+  "build_id": "5f59bf3",
+  "scenario": {"game": "wire-coop", "...": "..."},
+  "total": 500,
+  "done": 0,
+  "error": null
+}
+```
+
+`status` is `queued`, `running`, `done`, `cancelled` or `failed` (the run file could not be written). Times are Unix seconds. `done` counts games played so far (live while queued or running). `build_id` is the build that played the games.
+
+### `GET /api/lab/runs`
+
+`{"runs": [<run info>, ...]}`, newest first.
+
+### `GET /api/lab/runs/{id}`
+
+The run info plus `summary` (`null` until the run ends, or when a cancelled run played no game). Poll this for progress: `done` / `total`. `summary` is `lab::Summary` (`crates/lab/src/stats.rs`): counts, per-profile and per-seat win rates with 95% intervals, score histogram, game length, coop win rate and loss causes, `interesting` games (`closest`, `blowout`, `error`) and Polish `verdicts`. `404` for an unknown run.
+
+### `POST /api/lab/runs/{id}/cancel`
+
+Cancels a queued or running run. A running run stops at the next game boundary and keeps the games played so far (status `cancelled`, summary over them); the response (`200`, run info) can still say `running`: poll until the status changes. `409` when the run already finished.
+
+### `DELETE /api/lab/runs/{id}`
+
+Deletes a queued or finished run and its file: `204`. `409` while the run is running (cancel it first). The oldest finished runs are also deleted automatically beyond `LAB_MAX_RUNS`.
+
+### `GET /api/lab/runs/{id}/games`
+
+The game records of a finished (or cancelled) run, `409` while it is queued or running.
+
+Query parameters (all optional):
+
+| parameter | meaning |
+| --- | --- |
+| `sort` | `interesting` (default: games flagged in the summary first, in the summary's order, then by index), `index`, `seed`, `steps`, `margin` (gap between first and second place) |
+| `order` | `asc` (default) or `desc`; ignored for `interesting` |
+| `outcome` | only games with this outcome tag (coop: the loss cause) |
+| `status` | `ok` (completed) or `error` (failed or hit the step limit) |
+| `profile` | only games where this profile id sat at any seat |
+| `winner` | only games won by this seat (0-based) |
+| `offset`, `limit` | paging, `limit` default 50, at most 500 |
+
+```json
+{
+  "run_id": "19b2c0a1d3f04a7",
+  "total": 500,
+  "offset": 0,
+  "limit": 50,
+  "games": [
+    {
+      "seed": 11400714819323198485,
+      "index": 17,
+      "profiles": ["ostrozny", "odwazny", "odwazny"],
+      "scores": [41, 38, 30],
+      "metrics": [{"failures": 1.0}, {"failures": 0.0}, {"failures": 2.0}],
+      "winners": [0],
+      "outcome": "...",
+      "steps": 63,
+      "error": null,
+      "step_limit": false,
+      "margin": 3,
+      "interesting": {"kind": "closest", "note": "..."}
+    }
+  ]
+}
+```
+
+`interesting` is `null` for games the summary does not flag. Records carry no trace.
+
+### `GET /api/lab/runs/{id}/games/{seed}/log`
+
+Replays the single game with this `seed` (as listed in `games`) **with a trace** and returns it. The replay is deterministic: the same request always returns the same body. `404` for an unknown run or seed, `409` while the run has not finished.
+
+```json
+{
+  "run_id": "19b2c0a1d3f04a7",
+  "seed": 11400714819323198485,
+  "index": 17,
+  "build_id": "5f59bf3",
+  "run_build_id": "5f59bf3",
+  "matches_stored": true,
+  "warning": null,
+  "record": {"seed": 11400714819323198485, "scores": [41, 38, 30], "...": "...",
+             "trace": {"steps": [{"seats": [0], "actions": [{}], "text": "..."}]}}
+}
+```
+
+`build_id` is the build now running on the server, `run_build_id` the one that played the run. When they differ, `warning` explains that the replay can differ from the stored record; it is also set when the replay differs although the builds match. `matches_stored` says whether the replayed record (without trace) equals the stored one. At most two replays run at the same time.
+
+### `GET /api/lab/compare?a={id}&b={id}`
+
+Paired comparison of two finished runs of the same game (`a` = before, `b` = after), pairing games by seed (`lab::compare`): `paired_games`, `skipped`, per-profile win-rate and score deltas with 95% intervals, the team win-rate delta for coop games and Polish `verdicts`.
+
+```json
+{
+  "a": {"id": "...", "...": "run info"},
+  "b": {"id": "...", "...": "run info"},
+  "comparison": {"paired_games": 500, "skipped": 0, "profiles": [], "team": null, "verdicts": []},
+  "warnings": ["The runs use different seeds: ..."]
+}
+```
+
+`400` when a parameter is missing or the runs are of different games, `404` for an unknown run, `409` for an unfinished one. `warnings` flags runs with different seeds (few or no games pair) or player counts. Runs of different builds are the usual use of compare and give no warning: see `a.build_id` and `b.build_id`.
+
+## Configuration
+
+Environment variables of `boardgame-server`:
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `LAB_PASSWORD` | unset | enables the lab; unset or empty = disabled (`404`) |
+| `LAB_DATA_DIR` | `/data/lab` | where runs are persisted; created if missing, must be writable by the container user (`1000:100`) |
+| `LAB_THREADS` | cores - 1 (min 1) | threads simulating the games of the running job |
+| `LAB_MAX_GAMES` | `20000` | most games in one run |
+| `LAB_MAX_RUNS` | `30` | most finished runs kept (oldest deleted) |
+| `BUILD_ID` | compile-time `BUILD_ID`, else `dev-<version>` | identifies the code that plays the games |
+
+Sizing: only records of the running job are held in memory (about 0.5 KB per game, so 20000 games stay below ~20 MB), and the run files are read from disk per request. A run file is the same size, so `LAB_MAX_RUNS` x `LAB_MAX_GAMES` bounds the disk use (~300 MB at the defaults).
+
+## Deployment changes still needed
+
+The lab task deliberately does not touch `docker-compose.yml`, the workflows or `ops/`; to turn the lab on in production a human (or the deployment task) must:
+
+1. **Volume** for the run files, owned by `1000:100` on the NAS:
+
+   ```yaml
+   volumes:
+     - /share/Container/stacks/ops/${APP_NAME}/lab:/data/lab
+   ```
+
+   and create `/share/Container/stacks/ops/boardgame-studio/lab` (`chown 1000:100`). Without it runs live in the container and are lost on every deploy.
+2. **Password:** pass the GitHub Secret `STUDIO_PASSWORD` (packed into `.env` by the deploy workflow) on as the lab password:
+
+   ```yaml
+   environment:
+     - PORT=8080
+     - LAB_PASSWORD=${STUDIO_PASSWORD}
+     - LAB_DATA_DIR=/data/lab
+   ```
+
+   Previews only receive `PREVIEW_*` secrets, so a preview has no lab unless `PREVIEW_STUDIO_PASSWORD` is set.
+3. **Memory:** raise `mem_limit` from `128m` to `512m` (the simulation threads and the largest run file read for a games list or a compare); optionally set `LAB_THREADS` (the QNAP TS-464 has 4 cores, the default of 3 leaves one for the game rooms).
+4. **Build id:** pass the commit to the image build so runs record the build that played them, in `deploy.yml` and `preview.yml` (`docker/build-push-action`): `build-args: BUILD_ID=${{ github.sha }}` (the `Dockerfile` already has `ARG BUILD_ID`). Without it the build id is `dev-<version>` and the log endpoint cannot warn about a changed build.
+5. **Proxy:** the lab uses plain `/api/lab` paths on the existing router; no new Traefik labels are needed. Replays and compares can take a few seconds; keep the proxy timeouts at their defaults or higher.

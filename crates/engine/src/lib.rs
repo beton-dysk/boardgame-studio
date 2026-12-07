@@ -17,7 +17,7 @@ mod rng;
 pub use rng::Rng;
 
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt::{Debug, Display};
 
 /// Seat index, `0..num_players`.
@@ -119,11 +119,34 @@ impl<E: Display> Display for PlayError<E> {
     }
 }
 
-/// Plays `game` to the end with one agent per seat and returns the scores.
-pub fn play<G: Game>(
+/// One recorded step of a traced game: the joint action applied at one
+/// decision point.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceStep {
+    /// Acting seats, in increasing order.
+    pub seats: Vec<PlayerId>,
+    /// Chosen action of each acting seat (same order as `seats`), as JSON.
+    pub actions: Vec<serde_json::Value>,
+    /// Optional human-readable description of the step.
+    pub text: Option<String>,
+}
+
+/// Step-by-step record of a game.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trace {
+    pub steps: Vec<TraceStep>,
+}
+
+/// Optional describer of a step: gets the state *before* the joint action is
+/// applied and the joint action itself.
+pub type Describe<'a, G> = &'a dyn Fn(&G, &[(PlayerId, <G as Game>::Action)]) -> String;
+
+fn run<G: Game>(
     game: &mut G,
     agents: &mut [Box<dyn Agent<G>>],
     max_steps: usize,
+    mut trace: Option<&mut Trace>,
+    describe: Option<Describe<'_, G>>,
 ) -> Result<Vec<i32>, PlayError<G::Error>> {
     assert_eq!(agents.len(), game.num_players(), "one agent per seat");
     for _ in 0..max_steps {
@@ -143,7 +166,39 @@ pub fn play<G: Game>(
             }
             joint.push((p, action));
         }
+        if let Some(t) = trace.as_deref_mut() {
+            t.steps.push(TraceStep {
+                seats: joint.iter().map(|(p, _)| *p).collect(),
+                actions: joint
+                    .iter()
+                    .map(|(_, a)| serde_json::to_value(a).unwrap_or(serde_json::Value::Null))
+                    .collect(),
+                text: describe.map(|d| d(game, &joint)),
+            });
+        }
         game.apply(&joint).map_err(PlayError::Game)?;
     }
     Err(PlayError::TooLong)
+}
+
+/// Plays `game` to the end with one agent per seat and returns the scores.
+pub fn play<G: Game>(
+    game: &mut G,
+    agents: &mut [Box<dyn Agent<G>>],
+    max_steps: usize,
+) -> Result<Vec<i32>, PlayError<G::Error>> {
+    run(game, agents, max_steps, None, None)
+}
+
+/// Like [`play`], but also records every step. The trace is returned even
+/// when the game fails, so the steps leading to the error can be inspected.
+pub fn play_traced<G: Game>(
+    game: &mut G,
+    agents: &mut [Box<dyn Agent<G>>],
+    max_steps: usize,
+    describe: Option<Describe<'_, G>>,
+) -> (Result<Vec<i32>, PlayError<G::Error>>, Trace) {
+    let mut trace = Trace::default();
+    let result = run(game, agents, max_steps, Some(&mut trace), describe);
+    (result, trace)
 }

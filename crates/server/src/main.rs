@@ -8,8 +8,17 @@
 //! - `MAX_ROOMS` (default 500),
 //! - `BOT_DELAY_MS` (default 2500): pause before each bot move in games with
 //!   step-by-step bots (`wire-coop`); 0 plays them at once. `civ-draft` bots
-//!   answer at once and ignore it.
+//!   answer at once and ignore it,
+//! - `LAB_PASSWORD`: enables the simulation lab (`/api/lab`, see
+//!   `docs/lab-api.md`); unset or empty = lab disabled (404),
+//! - `LAB_DATA_DIR` (default `/data/lab`): where lab runs are persisted,
+//! - `LAB_THREADS` (default cores - 1): threads simulating games,
+//! - `LAB_MAX_GAMES` (default 20000): most games in one run,
+//! - `LAB_MAX_RUNS` (default 30): most finished runs kept,
+//! - `BUILD_ID`: identifies the build in lab runs (default: baked in at
+//!   compile time).
 
+use server::lab::{default_build_id, default_threads, LabSettings};
 use server::{router, AppState, Settings};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,6 +31,19 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
         }),
         Err(_) => default,
     }
+}
+
+fn lab_settings() -> Option<LabSettings> {
+    let password = std::env::var("LAB_PASSWORD").ok().filter(|p| !p.is_empty())?;
+    let mut lab = LabSettings::new(env_or("LAB_DATA_DIR", "/data/lab".to_string()), password);
+    lab.threads = env_or("LAB_THREADS", default_threads()).max(1);
+    lab.max_games = env_or("LAB_MAX_GAMES", lab.max_games).max(1);
+    lab.max_runs = env_or("LAB_MAX_RUNS", lab.max_runs).max(1);
+    lab.build_id = std::env::var("BUILD_ID")
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(default_build_id);
+    Some(lab)
 }
 
 async fn shutdown_signal() {
@@ -52,10 +74,18 @@ async fn main() -> std::io::Result<()> {
         max_rooms: env_or("MAX_ROOMS", 500),
         static_dir: Some(PathBuf::from(env_or("STATIC_DIR", "web/dist".to_string()))),
         bot_delay: Duration::from_millis(env_or("BOT_DELAY_MS", 2500)),
+        lab: lab_settings(),
     };
     let state = AppState::new(settings.clone());
     tokio::spawn(state.clone().reap_forever(Duration::from_secs(300)));
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+    match &settings.lab {
+        Some(l) => eprintln!(
+            "lab enabled: data {:?}, {} thread(s), build {}",
+            l.data_dir, l.threads, l.build_id
+        ),
+        None => eprintln!("lab disabled (LAB_PASSWORD not set)"),
+    }
     eprintln!(
         "boardgame-server listening on :{port} (static dir {:?}, rooms expire after {idle_hours} h idle)",
         settings.static_dir
