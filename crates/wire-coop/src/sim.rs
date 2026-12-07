@@ -155,6 +155,9 @@ pub struct Summary {
     pub agent: AgentKind,
     /// Ids of the equipment cards of the team.
     pub equipment: Vec<String>,
+    /// Id of the mission's goal, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     pub seed: u64,
     pub games: u64,
     pub wins: u64,
@@ -163,7 +166,8 @@ pub struct Summary {
     pub ci95_high: f64,
     pub avg_failures: f64,
     pub avg_turns: f64,
-    /// Losses by cause (`failure_limit`, `hazard`, `turn_limit`, `stalemate`).
+    /// Losses by cause (`failure_limit`, `hazard`, `turn_limit`, `stalemate`,
+    /// and with a goal `wrong_declaration` and `goal_impossible`).
     pub losses: BTreeMap<String, u64>,
 }
 
@@ -174,6 +178,9 @@ const LOSS_CAUSES: [LossCause; 4] = [
     LossCause::TurnLimit,
     LossCause::Stalemate,
 ];
+
+/// The columns that CSV adds when a row has a goal.
+const GOAL_LOSS_CAUSES: [LossCause; 2] = [LossCause::WrongDeclaration, LossCause::GoalImpossible];
 
 /// Summarizes the records of a batch.
 pub fn summarize(
@@ -202,6 +209,7 @@ pub fn summarize(
         players,
         agent,
         equipment: Vec::new(),
+        goal: None,
         seed,
         games,
         wins,
@@ -231,9 +239,15 @@ pub fn simulate(
 }
 
 impl Summary {
-    /// Records the equipment of `config` in the summary.
+    /// Records the equipment and the goal of `config` in the summary.
     pub fn with_config(mut self, config: &Config) -> Summary {
         self.equipment = config.equipment.iter().map(|c| c.id.clone()).collect();
+        self.goal = config
+            .mission
+            .rules
+            .goal
+            .as_ref()
+            .map(|g| g.id().to_string());
         self
     }
 }
@@ -246,9 +260,13 @@ pub fn compare_players(mission: &Mission) -> std::ops::RangeInclusive<usize> {
 /// A plain-text table of summaries: mission, players, win rate, 95%
 /// confidence interval, average failures and turns.
 pub fn format_table(rows: &[Summary]) -> String {
+    let name = |r: &Summary| match &r.goal {
+        Some(goal) => format!("{} [{goal}]", r.mission),
+        None => r.mission.clone(),
+    };
     let width = rows
         .iter()
-        .map(|r| r.mission.len())
+        .map(|r| name(r).len())
         .chain([7])
         .max()
         .unwrap_or(7);
@@ -259,7 +277,7 @@ pub fn format_table(rows: &[Summary]) -> String {
     for r in rows {
         out.push_str(&format!(
             "{:<width$}  {:>7}  {:>7.2}%  {:>6.2}% - {:>6.2}%  {:>12.2}  {:>9.1}\n",
-            r.mission,
+            name(r),
             r.players,
             100.0 * r.win_rate,
             100.0 * r.ci95_low,
@@ -286,8 +304,16 @@ pub fn to_csv(rows: &[Summary]) -> String {
         "mission,players,agent,equipment,games,seed,wins,win_rate,ci95_low,ci95_high,\
          avg_failures,avg_turns",
     );
-    for cause in LOSS_CAUSES {
+    let mut causes = LOSS_CAUSES.to_vec();
+    let goals = rows.iter().any(|r| r.goal.is_some());
+    if goals {
+        causes.extend(GOAL_LOSS_CAUSES);
+    }
+    for cause in &causes {
         out.push_str(&format!(",loss_{}", cause.as_str()));
+    }
+    if goals {
+        out.push_str(",goal");
     }
     out.push('\n');
     for r in rows {
@@ -306,8 +332,11 @@ pub fn to_csv(rows: &[Summary]) -> String {
             r.avg_failures,
             r.avg_turns
         ));
-        for cause in LOSS_CAUSES {
+        for cause in &causes {
             out.push_str(&format!(",{}", r.losses.get(cause.as_str()).unwrap_or(&0)));
+        }
+        if goals {
+            out.push_str(&format!(",{}", r.goal.as_deref().unwrap_or("")));
         }
         out.push('\n');
     }

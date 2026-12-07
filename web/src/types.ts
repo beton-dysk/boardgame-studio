@@ -284,7 +284,13 @@ export interface Spot {
   slot: number;
 }
 
-export type WireCause = 'failure_limit' | 'hazard' | 'turn_limit' | 'stalemate';
+export type WireCause =
+  | 'failure_limit'
+  | 'hazard'
+  | 'turn_limit'
+  | 'stalemate'
+  | 'wrong_declaration'
+  | 'goal_impossible';
 
 export type WireOutcome = { result: 'won' } | { result: 'lost'; cause: WireCause };
 
@@ -323,6 +329,9 @@ export type WireLogEvent = { n: number } & (
   | { type: 'compare'; actor: number; equipment: string; a: Spot; b: Spot; or_equal: boolean; holds: boolean }
   | { type: 'peek'; actor: number; equipment: string; target: Spot }
   | { type: 'swap'; actor: number; equipment: string; a: Spot; b: Spot }
+  // Mission goals (lab replays only).
+  | { type: 'declare'; actor: number; target: Spot; hit: boolean; no_token: boolean }
+  | { type: 'mine'; actor: number; target: Spot; wire: WireKey }
   | { type: 'absorb'; equipment: string }
 );
 

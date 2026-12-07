@@ -7,15 +7,16 @@
 //! cargo run --release -p wire-coop --bin wire-sim -- --compare --csv out.csv
 //! ```
 
+use engine::Game;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use wire_coop::data::{EquipmentSet, HelperSet, MissionSet, Registry};
+use wire_coop::data::{EquipmentSet, GoalDef, HelperSet, MissionSet, Registry};
 use wire_coop::sim::{
     compare_players, format_table, game_seed, run_game, summarize, to_csv, AgentKind, GameRecord,
     Summary,
 };
-use wire_coop::{Config, Effect, Unlock};
+use wire_coop::{Config, Effect, Unlock, WireCoop};
 
 const USAGE: &str = "\
 usage: wire-sim [options]
@@ -25,6 +26,8 @@ usage: wire-sim [options]
   --seed <n>              base seed (default 1)
   --agent <deduction|random>  bot on every seat (default deduction)
   --equipment <a,b>       equipment cards of the team, by id (see --list)
+  --goal <id>             set the goal of the mission(s): red_hunt, red_hunt_forgiving, streak,
+                          streak_forgiving, vip, core, minefields, collector (default: as written)
   --compare               play every mission at every player count (2-5 within its range)
                           and print a table
   --csv <path>            also write the results as CSV (one row per mission and player count)
@@ -44,6 +47,7 @@ struct Args {
     seed: u64,
     agent: AgentKind,
     equipment: Vec<String>,
+    goal: Option<GoalDef>,
     compare: bool,
     csv: Option<String>,
     missions_file: Option<String>,
@@ -63,6 +67,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         seed: 1,
         agent: AgentKind::Deduction,
         equipment: Vec::new(),
+        goal: None,
         compare: false,
         csv: None,
         missions_file: None,
@@ -93,6 +98,13 @@ fn parse_args() -> Result<Option<Args>, String> {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect()
+            }
+            "--goal" => {
+                let id = value("--goal")?;
+                args.goal = match id.as_str() {
+                    "none" => None,
+                    _ => Some(GoalDef::preset(&id).ok_or_else(|| format!("unknown goal `{id}`"))?),
+                };
             }
             "--compare" => args.compare = true,
             "--csv" => args.csv = Some(value("--csv")?),
@@ -198,6 +210,10 @@ fn run(args: Args) -> Result<(), String> {
         for h in &helpers {
             println!("{}\t{}", h.id, h.name);
         }
+        println!("goals:");
+        for id in GoalDef::PRESETS {
+            println!("{id}");
+        }
         println!("equipment:");
         for c in &cards.equipment {
             let unlock = match c.unlock {
@@ -234,12 +250,20 @@ fn run(args: Args) -> Result<(), String> {
                 if args.players.is_some_and(|p| p != players) {
                     continue;
                 }
-                let config = Config {
+                let mut config = Config {
                     registry: registry.clone(),
                     mission: m.clone(),
                     equipment: equipment.clone(),
                     helpers: helpers.clone(),
                 };
+                if let Some(goal) = &args.goal {
+                    config.mission.rules.goal = Some(goal.clone());
+                    // Not every goal fits every mission.
+                    if let Err(e) = WireCoop::new_game(&config, players, args.seed) {
+                        eprintln!("skipped {} with {players} players: {e}", config.mission.id);
+                        continue;
+                    }
+                }
                 jobs.push((config, players));
             }
         }
@@ -251,10 +275,13 @@ fn run(args: Args) -> Result<(), String> {
             .mission
             .as_deref()
             .unwrap_or(wire_coop::data::DEFAULT_MISSION);
-        let mission = missions
+        let mut mission = missions
             .get(id)
             .ok_or_else(|| format!("unknown mission `{id}` (see --list)"))?
             .clone();
+        if let Some(goal) = &args.goal {
+            mission.rules.goal = Some(goal.clone());
+        }
         let config = Config {
             registry,
             mission,
@@ -312,6 +339,9 @@ fn print_summary(summary: &Summary) {
         summary.games,
         summary.seed
     );
+    if let Some(goal) = &summary.goal {
+        println!("goal          {goal}");
+    }
     if !summary.equipment.is_empty() {
         println!("equipment     {}", summary.equipment.join(", "));
     }

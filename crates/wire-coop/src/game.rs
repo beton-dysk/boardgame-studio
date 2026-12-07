@@ -86,10 +86,19 @@
 //! The team wins when every wire that must be cut is cut and loses when the
 //! failure counter reaches the mission limit, a game-ending wire is revealed,
 //! the mission's turn limit runs out, or nobody can act any more.
+//!
+//! # Goals
+//!
+//! A mission may set a [`Goal`] (`rules.goal`) that replaces the win
+//! condition: hunting the game-ending wires (with the extra main action
+//! [`Action::Declare`]), a streak of consecutive values, emptying the stands
+//! of one seat (`vip`, `core`), avoiding mined values, or collecting pairs.
+//! Everything about the goal is public.
 
 use crate::data::{
-    resolve_sequence, resolve_wires, DataError, Effect, Equipment, Helper, HelperEffect, HelperSet,
-    MarkValue, Mission, MissionSet, Registry, Toggles, Unlock, WireType, DEFAULT_MISSION,
+    add_hazards, resolve_sequence, resolve_wires, DataError, Effect, Equipment, GoalDef, Helper,
+    HelperEffect, HelperSet, MarkValue, Mission, MissionSet, Registry, Toggles, Unlock, WireType,
+    DEFAULT_MISSION,
 };
 use crate::knowledge::{Knowledge, SlotKnowledge};
 use engine::{Game, PlayerId, Rng};
@@ -193,6 +202,36 @@ pub struct Rules {
     pub helpers: bool,
     /// What a setup mark may show.
     pub mark_value: MarkValue,
+    /// The goal of the game, if the mission has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+}
+
+/// The goal of a game after setup: [`GoalDef`] with the random choices made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Goal {
+    /// Cut `target` game-ending wires by declaring them.
+    RedHunt { target: u32, forgiving: bool },
+    /// Cut `length` consecutive values in ascending order.
+    Streak { length: u32, forgiving: bool },
+    /// Empty the stands of `seat`.
+    Vip { seat: PlayerId },
+    /// Empty the stands of `seat`, its last wire not before all other stands.
+    Core { seat: PlayerId },
+    /// Wires of these values are mined; cut all other wires.
+    Minefields { values: Vec<u32> },
+    /// Cut at least two wires of `values` different values.
+    Collector { values: u32 },
+}
+
+/// The running streak of the `streak` goal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreakState {
+    /// The value the streak ends on; the next one is `value + 1`.
+    pub value: u32,
+    /// Values in the streak so far.
+    pub length: u32,
 }
 
 /// Why the team lost.
@@ -203,6 +242,10 @@ pub enum LossCause {
     Hazard,
     TurnLimit,
     Stalemate,
+    /// A wrong declaration (goal `red_hunt`).
+    WrongDeclaration,
+    /// The goal cannot be reached any more.
+    GoalImpossible,
 }
 
 impl LossCause {
@@ -212,6 +255,8 @@ impl LossCause {
             LossCause::Hazard => "hazard",
             LossCause::TurnLimit => "turn_limit",
             LossCause::Stalemate => "stalemate",
+            LossCause::WrongDeclaration => "wrong_declaration",
+            LossCause::GoalImpossible => "goal_impossible",
         }
     }
 }
@@ -224,8 +269,9 @@ pub enum Outcome {
     Lost { cause: LossCause },
 }
 
-/// One player's move. `Mark` belongs to the setup, the next four are main
-/// actions (they end the turn), the others are free actions. `card` indexes
+/// One player's move. `Mark` belongs to the setup, `Guess` to `DoubleDetector`
+/// and `Declare` are main actions (they end the turn), the others are free
+/// actions. `card` indexes
 /// the equipment of the game. `own` always names one of the actor's own uncut
 /// wires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +314,9 @@ pub enum Action {
     SwapWires { card: usize, a: SlotRef, b: SlotRef },
     /// Equipment `peek`: the actor secretly sees a face-down wire.
     Peek { card: usize, target: SlotRef },
+    /// Goal `red_hunt`, main action: declare that the wire `target` of
+    /// another seat ends the game.
+    Declare { target: SlotRef },
 }
 
 impl Action {
@@ -383,6 +432,21 @@ pub enum Event {
     },
     /// `absorb_failure` cancelled a failure.
     Absorb { card: usize },
+    /// A declaration (goal `red_hunt`). `hit`: the wire ends the game and is
+    /// cut. `no_token`: a forgiven wrong one left no token (empty pool).
+    Declare {
+        actor: PlayerId,
+        target: SlotRef,
+        hit: bool,
+        no_token: bool,
+    },
+    /// Goal `minefields`: the pointed-at wire was mined. It is removed (cut),
+    /// shows `wire`, and costs 2 failures.
+    Mine {
+        actor: PlayerId,
+        target: SlotRef,
+        wire: WireId,
+    },
 }
 
 impl Event {
@@ -553,6 +617,9 @@ pub struct WireCoop {
     pub turn: u32,
     pub outcome: Option<Outcome>,
     pub log: Vec<Event>,
+    /// The running streak (goal `streak` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakState>,
 }
 
 /// Lock state of one equipment card, from the cut wires on the table.
@@ -668,6 +735,9 @@ pub struct View {
     pub outcome: Option<Outcome>,
     pub stands: Vec<Vec<SlotView>>,
     pub log: Vec<Event>,
+    /// The running streak (goal `streak` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakState>,
 }
 
 impl View {
@@ -698,8 +768,11 @@ impl WireCoop {
                 max: range.max,
             });
         }
-        let table = resolve_wires(&config.registry, &config.mission)?;
+        let mut table = resolve_wires(&config.registry, &config.mission)?;
         let def = &config.mission.rules;
+        if let Some(goal) = &def.goal {
+            prepare_goal(config, goal, num_players, &mut table)?;
+        }
         let helpers = if def.helpers {
             config.helpers.clone()
         } else {
@@ -713,6 +786,7 @@ impl WireCoop {
             setup_marks: def.setup_marks,
             helpers: !helpers.is_empty(),
             mark_value: def.mark_value,
+            goal: None,
         };
         let mut toggles = config.mission.toggles;
         toggles.solo_cut &= !def.no_solo_cut;
@@ -793,7 +867,202 @@ impl WireCoop {
             turn: 0,
             outcome: None,
             log: Vec::new(),
+            streak: None,
         }
+    }
+
+    /// Makes the random choices of the mission's goal (without `rng`, as in a
+    /// chosen deal, the first candidates are taken).
+    fn init_goal(&mut self, def: Option<&GoalDef>, mut rng: Option<&mut Rng>) {
+        let Some(def) = def else { return };
+        let goal = match def {
+            GoalDef::RedHunt { forgiving } => Goal::RedHunt {
+                target: self.players as u32 + 1,
+                forgiving: *forgiving,
+            },
+            GoalDef::Streak { length, forgiving } => Goal::Streak {
+                length: *length,
+                forgiving: *forgiving,
+            },
+            GoalDef::Vip { seat } => Goal::Vip {
+                seat: seat.unwrap_or_else(|| self.pick_vip(false, rng.as_deref_mut())),
+            },
+            GoalDef::Core { seat } => Goal::Core {
+                seat: seat.unwrap_or_else(|| self.pick_vip(true, rng.as_deref_mut())),
+            },
+            GoalDef::Minefields { count, values } => {
+                let mut mined = values.clone();
+                if mined.is_empty() {
+                    mined = numbered_values(&self.wires);
+                    if let Some(rng) = rng {
+                        rng.shuffle(&mut mined);
+                    }
+                    mined.truncate(*count as usize);
+                }
+                mined.sort_unstable();
+                mined.dedup();
+                Goal::Minefields { values: mined }
+            }
+            GoalDef::Collector { values } => Goal::Collector { values: *values },
+        };
+        self.rules.goal = Some(goal);
+    }
+
+    /// A seat for `vip` and `core`: one with a wire to cut and, for `core`,
+    /// with two equal wires (if any seat has them).
+    fn pick_vip(&self, pair: bool, rng: Option<&mut Rng>) -> PlayerId {
+        let mut seats: Vec<PlayerId> = (0..self.players).collect();
+        if let Some(rng) = rng {
+            rng.shuffle(&mut seats);
+        }
+        let has_wire = |p: PlayerId| {
+            (0..self.wires.len()).any(|w| self.wires[w].must_cut() && self.held(p, w) > 0)
+        };
+        let has_pair = |p: PlayerId| (0..self.wires.len()).any(|w| self.held(p, w) >= 2);
+        seats
+            .iter()
+            .copied()
+            .find(|&p| has_wire(p) && (!pair || has_pair(p)))
+            .or_else(|| seats.iter().copied().find(|&p| has_wire(p)))
+            .unwrap_or(0)
+    }
+
+    /// Whether wires of type `wire` are mined (goal `minefields`).
+    pub fn is_mined(&self, wire: WireId) -> bool {
+        is_mined(&self.rules, &self.wires, wire)
+    }
+
+    /// Uncut wires (of any type) on the stands of the seats `keep` selects.
+    fn uncut_where(&self, keep: impl Fn(PlayerId) -> bool) -> usize {
+        self.stands
+            .iter()
+            .enumerate()
+            .filter(|(s, _)| keep(self.owners[*s]))
+            .flat_map(|(_, row)| row)
+            .filter(|s| s.state != SlotState::Cut)
+            .count()
+    }
+
+    /// Goal `core`: whether a cut of `of_vip` wires of the protected seat and
+    /// `of_others` wires of the others is allowed: it must not empty the
+    /// protected seat while another seat still holds a wire. Counts of uncut
+    /// wires are public.
+    fn core_allows(&self, of_vip: usize, of_others: usize) -> bool {
+        let Some(Goal::Core { seat }) = self.rules.goal else {
+            return true;
+        };
+        self.uncut_where(|p| p == seat) > of_vip || self.uncut_where(|p| p != seat) <= of_others
+    }
+
+    /// Whether `actor` may point at `stand` to cut a pair (goal `core`).
+    fn pair_cut_allowed(&self, actor: PlayerId, stand: StandId) -> bool {
+        match self.rules.goal {
+            Some(Goal::Core { seat }) if actor == seat || self.owners[stand] == seat => {
+                self.core_allows(1, 1)
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether `actor` may solo-cut `count` wires (goal `core`).
+    fn solo_allowed(&self, actor: PlayerId, count: u32) -> bool {
+        match self.rules.goal {
+            Some(Goal::Core { seat }) if actor == seat => self.core_allows(count as usize, 0),
+            _ => true,
+        }
+    }
+
+    /// Whether some uncut wire has each of the values `from..from + count`.
+    fn values_left(&self, from: u32, count: u32) -> bool {
+        (from..from.saturating_add(count)).all(|v| {
+            (0..self.wires.len()).any(|w| self.wires[w].value == Some(v) && self.remaining(w) > 0)
+        })
+    }
+
+    /// Drops a streak that cannot be completed any more.
+    fn refresh_streak(&mut self) {
+        let (Some(Goal::Streak { length, .. }), Some(s)) = (&self.rules.goal, self.streak) else {
+            return;
+        };
+        if s.length < *length && !self.values_left(s.value + 1, length - s.length) {
+            self.streak = None;
+        }
+    }
+
+    /// Streak bookkeeping of a cut of type `wire`.
+    fn note_cut(&mut self, wire: WireId) {
+        let Some(Goal::Streak { forgiving, .. }) = self.rules.goal else {
+            return;
+        };
+        self.streak = match (self.streak, self.wires[wire].value) {
+            (Some(s), Some(v)) if v == s.value + 1 => Some(StreakState {
+                value: v,
+                length: s.length + 1,
+            }),
+            (Some(s), _) if forgiving => Some(s),
+            (_, Some(v)) => Some(StreakState {
+                value: v,
+                length: 1,
+            }),
+            (_, None) => None,
+        };
+    }
+
+    /// Streak bookkeeping of a miss.
+    fn note_miss(&mut self) {
+        let Some(Goal::Streak { forgiving, .. }) = self.rules.goal else {
+            return;
+        };
+        self.streak = match self.streak {
+            Some(s) if forgiving && s.length > 1 => Some(StreakState {
+                value: s.value - 1,
+                length: s.length - 1,
+            }),
+            _ => None,
+        };
+    }
+
+    /// Whether the team has won.
+    fn goal_met(&self) -> bool {
+        match &self.rules.goal {
+            None => self.all_required_cut(),
+            Some(Goal::RedHunt { target, .. }) => {
+                let cut = self
+                    .stands
+                    .iter()
+                    .flatten()
+                    .filter(|s| s.state == SlotState::Cut && self.wires[s.wire].ends_game_on_cut)
+                    .count();
+                cut >= *target as usize
+            }
+            Some(Goal::Streak { length, .. }) => self.streak.is_some_and(|s| s.length >= *length),
+            Some(Goal::Vip { seat } | Goal::Core { seat }) => self
+                .stands_of(*seat)
+                .into_iter()
+                .flat_map(|s| &self.stands[s])
+                .all(|s| s.state == SlotState::Cut || !self.wires[s.wire].must_cut()),
+            Some(Goal::Minefields { .. }) => self.stands.iter().flatten().all(|s| {
+                s.state == SlotState::Cut || !self.wires[s.wire].must_cut() || self.is_mined(s.wire)
+            }),
+            Some(Goal::Collector { values }) => {
+                let paired = numbered_values(&self.wires)
+                    .into_iter()
+                    .filter(|&v| self.cut_count(v) >= 2)
+                    .count();
+                paired >= *values as usize
+            }
+        }
+    }
+
+    /// Whether the goal is out of reach (only a streak can be).
+    fn goal_impossible(&self) -> bool {
+        let Some(Goal::Streak { length, .. }) = self.rules.goal else {
+            return false;
+        };
+        self.streak.is_none()
+            && !numbered_values(&self.wires)
+                .into_iter()
+                .any(|v| self.values_left(v, length))
     }
 
     /// Starts the game: the setup marks first (when the mission has them and
@@ -853,6 +1122,7 @@ impl WireCoop {
         let cards = setup.helpers.len().max(1);
         let helper_of = (0..players).map(|p| p % cards).collect();
         let mut game = Self::from_stands(config, setup, stands, 0, helper_of);
+        game.init_goal(config.mission.rules.goal.as_ref(), None);
         game.begin();
         Ok(game)
     }
@@ -914,7 +1184,7 @@ impl WireCoop {
     fn nameable_mask(&self) -> u128 {
         let mut mask: u128 = 0;
         for (w, t) in self.wires.iter().enumerate() {
-            if t.nameable {
+            if t.nameable && !self.is_mined(w) {
                 mask |= 1 << w;
             }
         }
@@ -924,7 +1194,10 @@ impl WireCoop {
                 for &w in group {
                     mask &= !(1u128 << w);
                 }
-            } else if group.iter().any(|&w| self.remaining(w) > 0) {
+            } else if group
+                .iter()
+                .any(|&w| self.remaining(w) > 0 && !self.is_mined(w))
+            {
                 open = false;
             }
         }
@@ -939,7 +1212,10 @@ impl WireCoop {
         (0..self.wires.len())
             .filter(|&w| {
                 let held = self.held(player, w);
-                mask & (1 << w) != 0 && held > 0 && held == self.remaining(w)
+                mask & (1 << w) != 0
+                    && held > 0
+                    && held == self.remaining(w)
+                    && self.solo_allowed(player, held)
             })
             .collect()
     }
@@ -958,14 +1234,23 @@ impl WireCoop {
     }
 
     fn can_act(&self, player: PlayerId) -> bool {
+        let others_uncut = |allowed: &dyn Fn(StandId) -> bool| {
+            self.stands.iter().enumerate().any(|(s, stand)| {
+                self.owners[s] != player
+                    && stand.iter().any(|x| x.state != SlotState::Cut)
+                    && allowed(s)
+            })
+        };
+        // A declaration needs no own wire.
+        if matches!(self.rules.goal, Some(Goal::RedHunt { .. })) && others_uncut(&|_| true) {
+            return true;
+        }
         let mask = self.nameable_mask();
         if self.own_wires(player, mask).is_empty() {
             return false;
         }
-        let someone_else = self.stands.iter().enumerate().any(|(s, stand)| {
-            self.owners[s] != player && stand.iter().any(|x| x.state != SlotState::Cut)
-        });
-        someone_else || !self.solo_cuts(player, mask).is_empty()
+        others_uncut(&|s| self.pair_cut_allowed(player, s))
+            || !self.solo_cuts(player, mask).is_empty()
     }
 
     fn all_required_cut(&self) -> bool {
@@ -980,8 +1265,15 @@ impl WireCoop {
         if self.outcome.is_some() {
             return;
         }
-        if self.all_required_cut() {
+        self.refresh_streak();
+        if self.goal_met() {
             self.outcome = Some(Outcome::Won);
+            return;
+        }
+        if self.goal_impossible() {
+            self.outcome = Some(Outcome::Lost {
+                cause: LossCause::GoalImpossible,
+            });
             return;
         }
         let n = self.players;
@@ -1246,6 +1538,17 @@ impl WireCoop {
         Ok(())
     }
 
+    /// Goal `core`: the pair cut at `target` must be allowed.
+    fn check_core(&self, player: PlayerId, target: SlotRef) -> Result<(), WireError> {
+        if self.pair_cut_allowed(player, target.stand) {
+            Ok(())
+        } else {
+            Err(WireError::Illegal(
+                "the last wire of the protected seat waits for the others".into(),
+            ))
+        }
+    }
+
     /// Checks a named own wire: an uncut wire of the actor whose type may be
     /// named now. Returns the type.
     fn check_own(&self, player: PlayerId, own: SlotRef, mask: u128) -> Result<WireId, WireError> {
@@ -1311,6 +1614,7 @@ impl WireCoop {
             Action::Guess { target, own } => {
                 self.check_target(player, target)?;
                 self.check_own(player, own, mask)?;
+                self.check_core(player, target)?;
             }
             Action::SoloCut { wire } => {
                 if !self.toggles.solo_cut {
@@ -1322,6 +1626,9 @@ impl WireCoop {
                 let held = self.held(player, wire);
                 if held == 0 || held != self.remaining(wire) {
                     return bad("the actor does not hold all remaining copies");
+                }
+                if !self.solo_allowed(player, held) {
+                    return bad("the last wire of the protected seat waits for the others");
                 }
             }
             Action::DoubleGuess {
@@ -1339,6 +1646,7 @@ impl WireCoop {
                 if own == other || w == v {
                     return bad("a double guess names two own wires of different types");
                 }
+                self.check_core(player, target)?;
             }
             Action::DoubleDetector { a, b, own } => {
                 if !matches!(
@@ -1353,6 +1661,7 @@ impl WireCoop {
                     return bad("the detector needs two different wires on one stand");
                 }
                 self.check_own(player, own, mask)?;
+                self.check_core(player, a)?;
             }
             Action::Announce { own } => {
                 if !self.rules.communication {
@@ -1401,6 +1710,12 @@ impl WireCoop {
                     return bad("swap needs face-down wires of two different seats");
                 }
             }
+            Action::Declare { target } => {
+                if !matches!(self.rules.goal, Some(Goal::RedHunt { .. })) {
+                    return bad("this mission has no declarations");
+                }
+                self.check_target(player, target)?;
+            }
         }
         Ok(())
     }
@@ -1434,6 +1749,68 @@ impl WireCoop {
         } else if self.failures >= self.failure_limit {
             self.outcome = Some(Outcome::Lost {
                 cause: LossCause::FailureLimit,
+            });
+        }
+    }
+
+    /// Costs `n` failures, each of which a card may absorb.
+    fn penalty(&mut self, n: u32) {
+        for _ in 0..n {
+            if !self.absorb() {
+                self.failures += 1;
+            }
+        }
+        if self.failures >= self.failure_limit {
+            self.outcome = Some(Outcome::Lost {
+                cause: LossCause::FailureLimit,
+            });
+        }
+    }
+
+    /// Goal `minefields`: removes the mined wires among `targets` (2 failures
+    /// each). Returns whether there was one; the move then does nothing else.
+    fn detonate(&mut self, actor: PlayerId, targets: &[SlotRef]) -> bool {
+        let mut any = false;
+        for &target in targets {
+            let wire = self.wire_at(target);
+            if !self.is_mined(wire) {
+                continue;
+            }
+            any = true;
+            self.cut(target);
+            self.log.push(Event::Mine {
+                actor,
+                target,
+                wire,
+            });
+            self.penalty(2);
+        }
+        any
+    }
+
+    /// A declaration (already checked).
+    fn declare(&mut self, actor: PlayerId, target: SlotRef) {
+        let Some(Goal::RedHunt { forgiving, .. }) = self.rules.goal else {
+            unreachable!("checked: a red hunt")
+        };
+        let hit = self.wires[self.wire_at(target)].ends_game_on_cut;
+        let no_token = !hit && forgiving && self.token_blocked(target);
+        self.log.push(Event::Declare {
+            actor,
+            target,
+            hit,
+            no_token,
+        });
+        if hit {
+            self.cut(target);
+        } else if forgiving {
+            self.penalty(2);
+            if !self.rules.hidden_tokens {
+                self.place_token(target);
+            }
+        } else {
+            self.outcome = Some(Outcome::Lost {
+                cause: LossCause::WrongDeclaration,
             });
         }
     }
@@ -1523,7 +1900,8 @@ impl WireCoop {
             | Action::Guess { .. }
             | Action::SoloCut { .. }
             | Action::DoubleGuess { .. }
-            | Action::DoubleDetector { .. } => {
+            | Action::DoubleDetector { .. }
+            | Action::Declare { .. } => {
                 unreachable!("not a free action")
             }
         }
@@ -1548,6 +1926,82 @@ impl WireCoop {
             }
         }
     }
+}
+
+/// The values of the numbered wires in the table, ascending.
+fn numbered_values(wires: &[WireType]) -> Vec<u32> {
+    wires.iter().filter_map(|t| t.value).collect()
+}
+
+/// Whether wires of type `wire` are mined under `rules`.
+pub(crate) fn is_mined(rules: &Rules, wires: &[WireType], wire: WireId) -> bool {
+    match (&rules.goal, wires[wire].value) {
+        (Some(Goal::Minefields { values }), Some(v)) => values.contains(&v),
+        _ => false,
+    }
+}
+
+/// Checks that `goal` can be played with the mission and adds the wires it
+/// needs to the table.
+fn prepare_goal(
+    config: &Config,
+    goal: &GoalDef,
+    players: usize,
+    table: &mut Vec<WireType>,
+) -> Result<(), WireError> {
+    let id = &config.mission.id;
+    let bad = |m: &str| {
+        Err(WireError::Data(DataError(format!(
+            "mission `{id}`: goal `{}` {m}",
+            goal.id()
+        ))))
+    };
+    let values = numbered_values(table);
+    match goal {
+        GoalDef::RedHunt { .. } => {
+            add_hazards(&config.registry, id, table, players as u32 + 1)?;
+        }
+        GoalDef::Streak { length, .. } => {
+            let possible = values
+                .iter()
+                .any(|&v| (v..v.saturating_add(*length)).all(|x| values.contains(&x)));
+            if !possible {
+                return bad("needs that many consecutive values");
+            }
+        }
+        GoalDef::Vip { seat } | GoalDef::Core { seat } => {
+            if seat.is_some_and(|s| s >= players) {
+                return bad("names a seat that does not exist");
+            }
+            // A wire that is never cut would keep the other stands occupied.
+            if matches!(goal, GoalDef::Core { .. }) && table.iter().any(|t| t.ends_game_on_cut) {
+                return bad("cannot be played with game-ending wires");
+            }
+        }
+        GoalDef::Minefields {
+            count,
+            values: mined,
+        } => {
+            let n = if mined.is_empty() {
+                *count as usize
+            } else {
+                mined.len()
+            };
+            if n >= values.len() || mined.iter().any(|v| !values.contains(v)) {
+                return bad("needs mined values in play and some value left to cut");
+            }
+        }
+        GoalDef::Collector { values: need } => {
+            let pairs = table
+                .iter()
+                .filter(|t| t.value.is_some() && t.copies >= 2)
+                .count();
+            if pairs < *need as usize {
+                return bad("needs that many values with two copies");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn stands_of(owners: &[PlayerId], player: PlayerId) -> Vec<StandId> {
@@ -1605,6 +2059,8 @@ impl Game for WireCoop {
                 }
             }
         }
+        // Last, so a mission without a goal draws the same numbers as before.
+        game.init_goal(config.mission.rules.goal.as_ref(), Some(&mut rng));
         game.begin();
         Ok(game)
     }
@@ -1658,6 +2114,10 @@ impl Game for WireCoop {
                 }
             }
         }
+        if matches!(self.rules.goal, Some(Goal::RedHunt { .. })) {
+            actions.extend(targets.iter().map(|&target| Action::Declare { target }));
+        }
+        targets.retain(|t| self.pair_cut_allowed(player, t.stand));
         for &target in &targets {
             for &o in &own {
                 actions.push(Action::Guess { target, own: o });
@@ -1794,7 +2254,10 @@ impl Game for WireCoop {
             Action::Guess { target, own } => {
                 let named = self.wire_at(own);
                 let actual = self.wire_at(target);
-                if actual == named {
+                if self.detonate(player, &[target]) {
+                    self.note_miss();
+                } else if actual == named {
+                    self.note_cut(named);
                     self.cut(target);
                     self.cut(own);
                     self.log.push(Event::Guess {
@@ -1815,6 +2278,7 @@ impl Game for WireCoop {
                         no_token: self.token_blocked(target),
                     });
                     self.miss(target, actual);
+                    self.note_miss();
                 }
             }
             Action::DoubleGuess {
@@ -1826,7 +2290,10 @@ impl Game for WireCoop {
                 self.uses_left[card] -= 1;
                 let (named, named_other) = (self.wire_at(own), self.wire_at(other));
                 let actual = self.wire_at(target);
-                if actual == named || actual == named_other {
+                if self.detonate(player, &[target]) {
+                    self.note_miss();
+                } else if actual == named || actual == named_other {
+                    self.note_cut(actual);
                     self.cut(target);
                     self.cut(if actual == named { own } else { other });
                     self.log.push(Event::DoubleGuess {
@@ -1849,6 +2316,7 @@ impl Game for WireCoop {
                         no_token: self.token_blocked(target),
                     });
                     self.miss(target, actual);
+                    self.note_miss();
                 }
             }
             Action::DoubleDetector { a, b, own } => {
@@ -1858,8 +2326,11 @@ impl Game for WireCoop {
                     .into_iter()
                     .filter(|&r| self.wire_at(r) == named)
                     .min_by_key(|r| r.slot);
+                let mined = self.detonate(player, &[a, b]);
                 match cut {
+                    _ if mined => self.note_miss(),
                     Some(hit) => {
+                        self.note_cut(named);
                         self.cut(hit);
                         self.cut(own);
                         self.log.push(Event::DoubleDetector {
@@ -1885,10 +2356,13 @@ impl Game for WireCoop {
                             no_token: self.token_blocked(a),
                         });
                         self.miss(a, self.wire_at(a));
+                        self.note_miss();
                     }
                 }
             }
+            Action::Declare { target } => self.declare(player, target),
             Action::SoloCut { wire } => {
+                self.note_cut(wire);
                 let mut count = 0;
                 for stand in self.stands_of(player) {
                     for s in self.stands[stand].iter_mut() {
@@ -1972,6 +2446,7 @@ impl Game for WireCoop {
             outcome: self.outcome,
             stands,
             log: self.log.iter().map(|e| e.redacted_for(player)).collect(),
+            streak: self.streak,
         }
     }
 
@@ -2038,6 +2513,7 @@ impl Game for WireCoop {
             turn: view.turn,
             outcome: view.outcome,
             log: view.log.clone(),
+            streak: view.streak,
         }
     }
 }

@@ -54,6 +54,20 @@ All are optional and set in the `rules` and `setup` objects of a mission (detail
 | `rules.helpers` | Every player gets a helper card (default `true`). |
 | `rules.mark_value` | What a setup mark may show: `exact` (default, the wire's own value) or `adjacent` (its value or one below or above; see [Mark slots](#rules)). |
 | `rules.communication` | Every player may announce the type of one of their own face-down wires once per game (a free action); it gets a public info token when the pool of its value allows. |
+| `rules.goal` | An optional [goal](#goals) that replaces the win condition (default: none). |
+
+### Goals
+
+A goal is data (`"rules": {"goal": {"type": "streak", "length": 6}}`), at most one per mission, and public: `View.rules.goal` carries it with the random choices made (`target`, `seat`, mined `values`). The built-in missions have none; the lab (option `goal`) and `wire-sim --goal <id>` put one on any mission. All the other ways to lose (failure limit, hazard, turn limit, stalemate) stay.
+
+| `type` (preset ids) | Win | Rules |
+|---|---|---|
+| `red_hunt` (`red_hunt`, `red_hunt_forgiving`) | Cut `players + 1` game-ending wires. | A mission with fewer of them gets more from the registry (one copy each, spread over the positions). Extra main action `declare`: point at a wire of another seat and call it game-ending. Right: it is cut. Wrong: the game is lost (`wrong_declaration`); with `forgiving` it costs 2 failures and the wire gets a token. A declaration needs no own wire. A normal guess at a game-ending wire still loses. |
+| `streak` (`streak`, `streak_forgiving`) | Cut `length` (6) consecutive values in ascending order. | One cutting move (guess, detector, solo cut) is one step. A miss resets the streak; a cut of any other value starts a new one at that value, a wire without a number resets it. With `forgiving` a miss steps back one and other cuts do not break it. A streak that cannot be finished (no uncut wire of a needed value) is dropped; when no run of `length` values is left at all, the game is lost (`goal_impossible`). |
+| `vip` | The stands of one seat have no wire left to cut. | The seat is random (`seat` fixes it). Game-ending wires on its stands do not count. |
+| `core` | As `vip`. | No cut may empty the stands of the seat while another seat still holds a wire (such moves are not legal; uncut counts are public, so this leaks nothing). A random seat holds two equal wires (any seat if none does). Not playable with game-ending wires. |
+| `minefields` | Every wire of the other values is cut. | `count` (2) random values are mined (`values` fixes them) and public. A mined value cannot be named or solo-cut. A mined wire that is pointed at is removed and costs 2 failures (an `absorb_failure` card may absorb each); the move does nothing else. Mined values do not block a `sequence`. |
+| `collector` | At least two wires cut of `values` (8) different values. | Needs that many values with two copies in play. |
 
 ### Equipment
 
@@ -258,6 +272,10 @@ let mut game = WireCoop::new_game(&config, 4, 1).unwrap();
 - It solo-cuts when it can, announces a wire when the mission allows it (a hazard first, else the type the others most likely hold), takes certain guesses, and otherwise estimates the chance of every (target wire, own wire) pair from sampled fills and picks the best, keeping away from wires that might end the game. Among own wires of the same type it names a face-down one (cutting it reveals new information).
 - **Equipment and helpers** are used by a simple value heuristic: when the best guess has a chance below the threshold (`DEFAULT_USE_THRESHOLD` = 0.5, `DeductionAgent::with_threshold`), it takes at most one free action per turn (`peek`, else `reveal_parity`, else `compare`, aimed at the wires it is most likely to hit) or the better of a `double_guess` and the helper's **double detector**, whichever raises the chance. `absorb_failure` works by itself; the bot never uses `swap_wires` (a blind swap has no value estimate).
 
+**Goals.** With a goal the bot takes a separate path over the same deductions (without a goal it is unchanged): proven cuts and solo cuts are ranked by how much they serve the goal; unproven guesses weigh that against the chance to hit and the risk of a game-ending or mined wire. In a red hunt it declares proven wires at once and unproven ones only when very likely; in a streak it extends the run, looks at which seats can go on, and (forgiving) waits by cutting values the run does not need; `vip` cuts the seat's wires first and `core` keeps them for later; in minefields it avoids likely mines and announces its own; the collector cuts unpaired values.
+
+Win rate of the deduction bot on `example-basic`, 4 players, 2000 games (69% without a goal): `vip` 68%, `core` 64%, `collector` 99%, `minefields` 33%, `streak_forgiving` 27%, `red_hunt_forgiving` 9%, `red_hunt` 8%, `streak` 2%. The last four are hard for a team that cannot talk; do not read them as a balance verdict for human players.
+
 `RandomAgent` (the engine's uniform random agent) is the baseline and picks any legal action, equipment, marks and helpers included.
 
 ## Simulator
@@ -276,6 +294,7 @@ cargo run --release -p wire-coop --bin wire-sim -- --compare [--equipment a,b] [
 | `--seed <n>` | Base seed (default 1); game `i` uses a seed derived from it, so results do not depend on threads. |
 | `--agent <deduction\|random>` | Bot on every seat (default `deduction`). |
 | `--equipment <a,b>` | Equipment cards of the team, by id (the built-in or `--equipment-file` ones). |
+| `--goal <id>` | Put a [goal](#goals) preset on the mission(s). With `--compare`, missions that cannot play it are skipped. |
 | `--compare` | Play **every mission at every player count** from 2 to 5 that it supports and print a table. |
 | `--csv <path>` | Also write the results as CSV (one row per mission and player count; a single run writes one row). |
 | `--missions-file <path>` | Missions from a file instead of the built-in ones. |
@@ -306,7 +325,7 @@ example-basic        5    74.80%   72.85% -  76.65%          3.44       26.2
 ...
 ```
 
-The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`), `games, seed, wins, win_rate, ci95_low, ci95_high, avg_failures, avg_turns` and one `loss_<cause>` column per loss cause (rates are fractions).
+The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`), `games, seed, wins, win_rate, ci95_low, ci95_high, avg_failures, avg_turns` and one `loss_<cause>` column per loss cause (rates are fractions). When a row has a goal, `loss_wrong_declaration`, `loss_goal_impossible` and `goal` follow.
 
 10000 games of the default mission take a few seconds in release mode. The same functions are available as a library (`wire_coop::sim`: `simulate`, `format_table`, `to_csv`, ...) for tests and balancing tools.
 
@@ -319,6 +338,7 @@ The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`)
 - `tests/mission_rules.rs`: `hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`, `face_up_start` and `communication`, on stands.
 - `tests/equipment.rs`: the equipment format and every effect (`reveal_parity`, `compare`, `double_guess` with the choice of two own wires, `absorb_failure`, `swap_wires`, `peek`), free actions, the JSON shape of actions and events, and property tests that the deduction stays sound (the real state is always consistent, the facts hold, determinizations reproduce the view) over random games with all effects, helpers and rules.
 - `tests/marks_unlocks_progress.rs`: mark slots (a token persists after the cut and the owner sees it, `mark_value` `exact` and `adjacent` with the shown value apart from the wire, the deduction and determinization not assuming `mark == wire`), equipment numbers and unlock conditions (data and loader errors, locked cards missing from the legal actions and refused, a locked `absorb_failure` not working, the bot never using a locked card), the progress track (cut counts per value, special wires with positions and cut/revealed state) and the used/unused helper cards.
+- `tests/goals.rs`: the rules of every goal, every goal running in the simulator, and the soundness of the deductions in games with goals.
 - `tests/data.rs`: the built-in files and the loader errors.
 - `tests/cards_data.rs`: mission numbers (1..n, unique, sorted), Polish titles and mission cards, and the helpers file, with their loader errors.
 - `tests/schema.rs`: the JSON Schemas accept and reject what the loaders do.

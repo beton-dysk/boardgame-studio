@@ -29,10 +29,23 @@
 //!    The bot never uses `swap_wires`: a blind swap has no value estimate.
 //!
 //! The uniform [`RandomAgent`] of the engine is the baseline.
+//!
+//! A mission with a [`Goal`] takes another path with the same deductions (the
+//! bot without a goal is unchanged). Proven cuts and solo cuts are ranked by
+//! how much they serve the goal, and unproven guesses weigh that against the
+//! chance to hit and the risk of a game-ending or mined wire:
+//!
+//! - `red_hunt`: a proven game-ending wire is declared at once; an unproven
+//!   one only when it is very likely or safer than guessing,
+//! - `streak`: extends the streak, and prefers a likely extension over a
+//!   proven cut that would break it,
+//! - `vip` cuts wires of the chosen seat first, `core` keeps them for later,
+//! - `minefields`: stays away from likely mines and announces own mined wires,
+//! - `collector`: cuts values that have no pair yet.
 
 pub use engine::RandomAgent;
 
-use crate::game::{Action, SlotRef, SlotState, View, WireCoop, WireId};
+use crate::game::{is_mined, Action, Goal, SlotRef, SlotState, View, WireCoop, WireId};
 use crate::knowledge::{Knowledge, SlotKnowledge, THINNING};
 use engine::{Agent, Rng};
 use std::collections::BTreeMap;
@@ -45,6 +58,17 @@ pub const DEFAULT_USE_THRESHOLD: f64 = 0.5;
 const HAZARD_WEIGHT: f64 = 3.0;
 /// Fills drawn per accepted sample at most, when facts reject some.
 const REJECTION_FACTOR: usize = 8;
+/// How much a possible mine counts against a guess (it costs 2 failures).
+const MINE_WEIGHT: f64 = 2.0;
+/// Chance that a declaration needs when a wrong one loses the game.
+const DECLARE_STRICT: f64 = 0.95;
+/// Chance that a declaration needs when a wrong one costs 2 failures.
+const DECLARE_FORGIVING: f64 = 0.7;
+/// A wire that may be mined or end the game gets no double guess or detector
+/// above this chance.
+const MINE_LIMIT: f64 = 0.15;
+/// [`HAZARD_WEIGHT`] of the goal `red_hunt`.
+const RED_HUNT_WEIGHT: f64 = 6.0;
 
 /// Deduction bot: constraint propagation plus sampled probabilities.
 #[derive(Clone, Debug)]
@@ -112,7 +136,12 @@ impl DeductionAgent {
                 .flat_map(|(_, row)| row)
                 .filter(|s| s.wire == Some(w))
                 .count() as u32;
-            let unseen = view.wires[w].copies.saturating_sub(held);
+            // A token on a mined wire only warns the others.
+            let unseen = if is_mined(&view.rules, &view.wires, w) {
+                1
+            } else {
+                view.wires[w].copies.saturating_sub(held)
+            };
             let score =
                 unseen as f64 - 0.01 * (w as f64 - mid).abs() + self.rng.below(1000) as f64 * 1e-9;
             if best.is_none_or(|(s, _)| score > s) {
@@ -142,6 +171,8 @@ impl DeductionAgent {
             let others = t.copies.saturating_sub(visible);
             let value = if t.ends_game_on_cut {
                 1000.0
+            } else if is_mined(&view.rules, &view.wires, wire) {
+                500.0
             } else if t.nameable && others > 0 {
                 others as f64
             } else {
@@ -220,6 +251,9 @@ impl Agent<WireCoop> for DeductionAgent {
         if view.marking {
             return self.mark(view, legal);
         }
+        if let Some(goal) = &view.rules.goal {
+            return self.choose_goal(view, legal, goal);
+        }
         if let Some(solo) = legal.iter().find(|a| matches!(a, Action::SoloCut { .. })) {
             return *solo;
         }
@@ -270,31 +304,9 @@ impl Agent<WireCoop> for DeductionAgent {
 
         // Estimate the chance of every possible guess from determinizations.
         let n_types = view.wires.len();
-        let mut counts = vec![0u32; k.vars.len() * n_types];
-        let Some(mut chain) = k.chain(&mut self.rng) else {
+        let Some((counts, accepted)) = self.sample(&k) else {
             return self.random(&guesses);
         };
-        let max_tries = if k.has_facts() {
-            self.samples * REJECTION_FACTOR
-        } else {
-            self.samples
-        };
-        let mut accepted = 0u32;
-        let mut fill = Vec::new();
-        for _ in 0..max_tries {
-            if accepted as usize >= self.samples {
-                break;
-            }
-            chain.step(&k, &mut self.rng, THINNING * k.vars.len());
-            chain.fill(&k, &mut fill);
-            if !k.fill_ok(&fill) {
-                continue;
-            }
-            accepted += 1;
-            for (i, &t) in fill.iter().enumerate() {
-                counts[i * n_types + t] += 1;
-            }
-        }
         if accepted == 0 {
             return self.random_possible(&possible);
         }
@@ -342,7 +354,398 @@ impl Agent<WireCoop> for DeductionAgent {
     }
 }
 
+/// A cut the bot of a game with a goal may try: a solo cut or a guess.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    action: Action,
+    /// Chance that it cuts.
+    hit: f64,
+    /// The deductions prove that it cuts.
+    proven: bool,
+    /// How well the cut serves the goal.
+    bonus: f64,
+    /// The score of an unproven cut.
+    score: f64,
+    /// Chance that the target ends the game.
+    hazard: f64,
+}
+
+/// Sampled chances of the wire types of every slot.
+struct Chances<'a> {
+    k: &'a Knowledge<'a>,
+    sample: Option<(Vec<u32>, u32)>,
+}
+
+impl Chances<'_> {
+    /// Chance that the wire at `at` is one of `mask`, and whether it is proven.
+    fn of(&self, at: SlotRef, mask: u128) -> (f64, bool) {
+        let i = match self.k.slot(at.stand, at.slot) {
+            SlotKnowledge::Known(w) => {
+                let yes = mask & (1u128 << w) != 0;
+                return (f64::from(yes), yes);
+            }
+            SlotKnowledge::Unknown(i) => i,
+        };
+        let d = self.k.domains[i];
+        if d & mask == 0 {
+            return (0.0, false);
+        }
+        if d & !mask == 0 {
+            return (1.0, true);
+        }
+        let n = self.k.view.wires.len();
+        let chance = match &self.sample {
+            Some((counts, accepted)) if *accepted > 0 => {
+                (0..n)
+                    .filter(|&t| mask & (1u128 << t) != 0)
+                    .map(|t| counts[i * n + t] as f64)
+                    .sum::<f64>()
+                    / *accepted as f64
+            }
+            _ => (d & mask).count_ones() as f64 / d.count_ones() as f64,
+        };
+        (chance, false)
+    }
+}
+
+/// The wire types that `keep` selects, as a bit set.
+fn type_mask(view: &View, keep: impl Fn(WireId) -> bool) -> u128 {
+    (0..view.wires.len())
+        .filter(|&t| keep(t))
+        .fold(0, |m, t| m | (1u128 << t))
+}
+
+/// For the streak goal, per value `v`: how likely the seats after the actor
+/// can go on with `v + 1`, `v + 2`, ... in turn order (the expected number of
+/// further steps).
+fn follow_ups(view: &View, chances: &Chances) -> BTreeMap<u32, f64> {
+    let Some(Goal::Streak { length, .. }) = view.rules.goal else {
+        return BTreeMap::new();
+    };
+    // Chance that `seat` holds an uncut wire of `value`.
+    let holds = |seat: usize, value: u32| {
+        let mask = type_mask(view, |t| view.wires[t].value == Some(value));
+        let mut none = 1.0;
+        for (stand, row) in view.stands.iter().enumerate() {
+            if view.owners[stand] != seat {
+                continue;
+            }
+            for (slot, s) in row.iter().enumerate() {
+                if s.state != SlotState::Cut {
+                    none *= 1.0 - chances.of(SlotRef { stand, slot }, mask).0;
+                }
+            }
+        }
+        1.0 - none
+    };
+    view.track
+        .numbers
+        .iter()
+        .map(|n| {
+            let mut all = 1.0;
+            let mut steps = 0.0;
+            for i in 1..length {
+                all *= holds((view.player + i as usize) % view.players, n.value + i);
+                steps += all;
+            }
+            (n.value, steps)
+        })
+        .collect()
+}
+
+/// How well cutting wires of type `wire` serves the goal; `vip` says whether
+/// the cut takes a wire of the chosen seat, `follow` comes from [`follow_ups`].
+fn goal_bonus(
+    view: &View,
+    goal: &Goal,
+    wire: WireId,
+    vip: bool,
+    follow: &BTreeMap<u32, f64>,
+) -> f64 {
+    let value = view.wires[wire].value;
+    let number = |v: u32| view.track.numbers.iter().find(|n| n.value == v);
+    match goal {
+        Goal::Vip { .. } => f64::from(u8::from(vip)),
+        Goal::Core { .. } => -f64::from(u8::from(vip)),
+        Goal::Collector { .. } => {
+            let unpaired = value.and_then(number).is_some_and(|n| n.cut < 2);
+            f64::from(u8::from(unpaired))
+        }
+        Goal::Streak { length, forgiving } => {
+            let run = view.streak;
+            let next = value.map_or(0.0, |v| follow.get(&v).copied().unwrap_or(0.0));
+            if let (Some(s), Some(v)) = (run, value) {
+                if v == s.value + 1 {
+                    return 2.0 + 0.2 * s.length as f64 + 0.3 * next;
+                }
+            }
+            // Using up a value closes every run that needs it.
+            let last = value.and_then(number).is_some_and(|n| n.total - n.cut <= 2);
+            let spent = if last { 0.5 } else { 0.0 };
+            if let (true, Some(s)) = (*forgiving, run) {
+                // Other cuts do not break the run, so values it does not
+                // need are the way to wait for the next one.
+                let needed = value.is_some_and(|v| v > s.value && v <= s.value + length - s.length);
+                return match (needed, last) {
+                    (false, _) => 0.5,
+                    (true, false) => -0.5,
+                    (true, true) => -3.0,
+                };
+            }
+            let lost = run.map_or(0.0, |s| 0.5 * s.length as f64);
+            let start = value.is_some_and(|v| {
+                (v..v.saturating_add(*length)).all(|x| number(x).is_some_and(|n| n.total > n.cut))
+            });
+            let begin = if start { 0.3 + next } else { 0.0 };
+            begin - spent - lost
+        }
+        Goal::RedHunt { .. } | Goal::Minefields { .. } => 0.0,
+    }
+}
+
 impl DeductionAgent {
+    /// Draws determinizations: how often every variable has every type, and
+    /// the number of accepted fills. `None` if no fill exists.
+    fn sample(&mut self, k: &Knowledge) -> Option<(Vec<u32>, u32)> {
+        let n_types = k.view.wires.len();
+        let mut counts = vec![0u32; k.vars.len() * n_types];
+        let mut chain = k.chain(&mut self.rng)?;
+        let max_tries = if k.has_facts() {
+            self.samples * REJECTION_FACTOR
+        } else {
+            self.samples
+        };
+        let mut accepted = 0u32;
+        let mut fill = Vec::new();
+        for _ in 0..max_tries {
+            if accepted as usize >= self.samples {
+                break;
+            }
+            chain.step(k, &mut self.rng, THINNING * k.vars.len());
+            chain.fill(k, &mut fill);
+            if !k.fill_ok(&fill) {
+                continue;
+            }
+            accepted += 1;
+            for (i, &t) in fill.iter().enumerate() {
+                counts[i * n_types + t] += 1;
+            }
+        }
+        Some((counts, accepted))
+    }
+
+    /// A tiny random number that breaks ties.
+    fn noise(&mut self) -> f64 {
+        self.rng.below(1000) as f64 * 1e-9
+    }
+
+    /// The decision of a game with a goal: see the module docs.
+    fn choose_goal(&mut self, view: &View, legal: &[Action], goal: &Goal) -> Action {
+        if let Some(announce) = Self::announce(view, legal) {
+            return announce;
+        }
+        let mut main: Vec<Action> = legal.iter().copied().filter(|a| !a.is_free()).collect();
+        if main.is_empty() {
+            main = legal.to_vec();
+        }
+        let k = Knowledge::new(view);
+        if !k.consistent {
+            return self.random(&main);
+        }
+        let chances = Chances {
+            k: &k,
+            sample: self.sample(&k),
+        };
+        let hazards = type_mask(view, |t| view.wires[t].ends_game_on_cut);
+        let mines = type_mask(view, |t| is_mined(&view.rules, &view.wires, t));
+        let vip = match *goal {
+            Goal::Vip { seat } | Goal::Core { seat } => Some(seat),
+            _ => None,
+        };
+        let mine_weight = if view.failures + 2 >= view.failure_limit {
+            HAZARD_WEIGHT
+        } else {
+            MINE_WEIGHT
+        };
+
+        let follow = follow_ups(view, &chances);
+        // A game-ending wire counts more where declaring it is the safe way.
+        let hazard_weight = match goal {
+            Goal::RedHunt { .. } => RED_HUNT_WEIGHT,
+            _ => HAZARD_WEIGHT,
+        };
+        // How much the goal counts against the chance to hit: a streak is
+        // only won by the right values.
+        let weight = match goal {
+            Goal::Streak { .. } => 0.5,
+            _ => 0.2,
+        };
+
+        let mut cuts: Vec<Cut> = Vec::new();
+        for &action in legal {
+            let Action::SoloCut { wire } = action else {
+                continue;
+            };
+            let by_vip = vip == Some(view.player);
+            let bonus = goal_bonus(view, goal, wire, by_vip, &follow) + self.noise();
+            cuts.push(Cut {
+                action,
+                hit: 1.0,
+                proven: true,
+                bonus,
+                score: 0.0,
+                hazard: 0.0,
+            });
+        }
+        // The least risky guess (chance to lose or to hit a mine), for when
+        // nothing can cut.
+        let mut safest: Option<(f64, f64, Action)> = None;
+        for action in Self::canonical_guesses(view, legal) {
+            let Action::Guess { target, own } = action else {
+                continue;
+            };
+            let wire = own_wire(view, own);
+            let (hit, proven) = chances.of(target, 1u128 << wire);
+            let hazard = chances.of(target, hazards).0;
+            let mine = chances.of(target, mines).0;
+            let risk = hazard * hazard_weight + mine * mine_weight;
+            let order = risk + self.noise();
+            if safest.is_none_or(|(o, _, _)| order < o) {
+                safest = Some((order, hazard, action));
+            }
+            if hit <= 0.0 {
+                continue;
+            }
+            let takes_vip = vip.is_some_and(|v| v == view.player || v == view.owners[target.stand]);
+            let bonus = goal_bonus(view, goal, wire, takes_vip, &follow) + self.noise();
+            cuts.push(Cut {
+                action,
+                hit,
+                proven,
+                bonus,
+                score: hit * (1.0 + weight * bonus) - risk,
+                hazard,
+            });
+        }
+        let proven = cuts
+            .iter()
+            .filter(|c| c.proven)
+            .max_by(|a, b| a.bonus.total_cmp(&b.bonus))
+            .copied();
+        let risky = cuts
+            .iter()
+            .filter(|c| !c.proven)
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+            .copied();
+
+        // The most likely game-ending wire to declare.
+        let mut declare: Option<(f64, bool, Action)> = None;
+        for &action in legal {
+            let Action::Declare { target } = action else {
+                continue;
+            };
+            let (p, sure) = chances.of(target, hazards);
+            let p = p + self.noise();
+            if declare.is_none_or(|(q, s, _)| (sure, p) > (s, q)) {
+                declare = Some((p, sure, action));
+            }
+        }
+        if let Some((_, true, action)) = declare {
+            return action;
+        }
+
+        if let Some(sure) = proven {
+            // A streak: rather try a likely extension than break the run.
+            let extend = risky.filter(|r| {
+                matches!(goal, Goal::Streak { .. })
+                    && sure.bonus < -0.5
+                    && r.bonus >= 2.0
+                    && r.hit >= 0.4
+                    && view.failures + 1 < view.failure_limit
+                    && r.hazard == 0.0
+            });
+            return extend.map_or(sure.action, |r| r.action);
+        }
+
+        if let Some((p, _, action)) = declare {
+            let forgiving = matches!(
+                goal,
+                Goal::RedHunt {
+                    forgiving: true,
+                    ..
+                }
+            ) && view.failures + 2 < view.failure_limit;
+            let wanted = if forgiving {
+                DECLARE_FORGIVING
+            } else {
+                DECLARE_STRICT
+            };
+            let better = match risky {
+                // Likely enough, or every guess is more dangerous.
+                Some(r) => {
+                    (p >= wanted && p > r.hit)
+                        || (!forgiving
+                            && r.hazard > 1.0 - p
+                            && safest.is_none_or(|(_, hazard, _)| hazard > 1.0 - p))
+                }
+                // No guess can cut: a safe miss costs only one failure.
+                None => {
+                    p >= wanted
+                        || view.failures + 1 >= view.failure_limit
+                        || safest.is_none_or(|(_, hazard, _)| hazard >= 1.0 - p)
+                }
+            };
+            if better {
+                return action;
+            }
+        }
+
+        let Some(best) = risky else {
+            return match safest {
+                Some((_, _, action)) => action,
+                None => self.random(&main),
+            };
+        };
+        // A safe miss beats a guess that may well end the game.
+        if best.score < 0.0 && view.failures + 1 < view.failure_limit {
+            if let Some((_, hazard, action)) = safest {
+                if hazard * 3.0 < best.hazard {
+                    return action;
+                }
+            }
+        }
+        if best.hit < self.threshold {
+            if let Some((counts, accepted)) = chances.sample.as_ref().filter(|s| s.1 > 0) {
+                let odds = Odds {
+                    k: &k,
+                    counts,
+                    n_types: view.wires.len(),
+                    accepted: *accepted,
+                    held: cuts.iter().fold(0, |m, c| match c.action {
+                        Action::Guess { own, .. } => m | (1u128 << own_wire(view, own)),
+                        _ => m,
+                    }),
+                };
+                let safe = |at: SlotRef| {
+                    chances.of(at, mines).0 <= MINE_LIMIT && chances.of(at, hazards).0 <= MINE_LIMIT
+                };
+                let careful: Vec<Action> = legal
+                    .iter()
+                    .copied()
+                    .filter(|&action| match action {
+                        Action::DoubleGuess { target, .. } => safe(target),
+                        Action::DoubleDetector { a, b, .. } => safe(a) && safe(b),
+                        _ => true,
+                    })
+                    .collect();
+                if let Some(action) = self.use_equipment(view, &careful, &odds, best.hit) {
+                    return action;
+                }
+            }
+        }
+        best.action
+    }
+
     fn random_possible(&mut self, possible: &[(Action, usize, usize)]) -> Action {
         possible[self.rng.below(possible.len())].0
     }

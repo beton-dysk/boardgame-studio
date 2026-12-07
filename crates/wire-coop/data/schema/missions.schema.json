@@ -15,6 +15,63 @@
     { "type": "array", "items": { "$ref": "#/$defs/mission" } }
   ],
   "$defs": {
+    "goal": {
+      "description": "Optional goal that replaces the default win condition (every wire that must be cut is cut). Missing: no goal.",
+      "oneOf": [
+        {
+          "description": "Cut players + 1 game-ending wires by declaring them; missing ones are added from the registry. A wrong declaration loses, or costs 2 failures when `forgiving`.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "red_hunt" },
+            "forgiving": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "description": "Cut `length` consecutive values in ascending order. `forgiving`: a miss steps back one and other cuts do not break the streak.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "streak" },
+            "length": { "type": "integer", "minimum": 2, "default": 6 },
+            "forgiving": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "description": "Empty the stands of one seat (random when `seat` is missing). `core`: its last wire is not cut while another seat holds a wire.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": ["vip", "core"] },
+            "seat": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "`count` random values (or `values`) are mined; cut every other wire.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "minefields" },
+            "count": { "type": "integer", "minimum": 1, "default": 2 },
+            "values": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+          }
+        },
+        {
+          "description": "Cut two wires of `values` different values.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "collector" },
+            "values": { "type": "integer", "minimum": 1, "default": 8 }
+          }
+        }
+      ]
+    },
     "mission": {
       "type": "object",
       "required": ["id", "players", "wires"],
@@ -154,7 +211,8 @@
               "description": "What a setup mark may show. `exact` (default): the value of its wire. `adjacent`: the value of its wire or the value one below or above (only values in play with a token left in the pool). Tokens of failed guesses, announcements and face-up wires always show the true value. Under `adjacent` the others only learn that the wire is within one of the shown value.",
               "enum": ["exact", "adjacent"],
               "default": "exact"
-            }
+            },
+            "goal": { "$ref": "#/$defs/goal" }
           }
         }
       }

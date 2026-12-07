@@ -2,7 +2,7 @@
 
 use engine::Game;
 use lab::{run_one, GameLab, OutcomeKind, Scenario};
-use wire_coop::data::EquipmentSet;
+use wire_coop::data::{EquipmentSet, GoalDef};
 use wire_coop::game::Slot;
 use wire_coop::lab::{config_from_options, Frames, FRAMES_VERSION};
 use wire_coop::{Action, Outcome, WireCoop, WireCoopLab, GAME_ID};
@@ -39,7 +39,7 @@ fn schema_is_coop_with_four_profiles() {
     let ids: Vec<_> = schema.profiles.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["ostrozny", "zbalansowany", "odwazny", "losowy"]);
     let options: Vec<_> = schema.options.iter().map(|o| o.id.as_str()).collect();
-    assert_eq!(options, ["mission", "equipment"]);
+    assert_eq!(options, ["mission", "equipment", "goal"]);
     let metrics: Vec<_> = schema.metrics.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(metrics, ["failures", "turns"]);
 }
@@ -53,6 +53,33 @@ fn invalid_scenarios_fail_in_the_record() {
     let sc = scenario("nieznany", 4, 1);
     assert!(lab.run_game(&sc, 1, false).error.is_some());
     let sc = scenario("zbalansowany", 9, 1);
+    assert!(lab.run_game(&sc, 1, false).error.is_some());
+}
+
+#[test]
+fn the_goal_option_is_off_by_default_and_selects_every_goal() {
+    let lab = WireCoopLab;
+    let off = config_from_options(&serde_json::json!({}), 4).unwrap();
+    assert_eq!(off.mission.rules.goal, None);
+    let off = config_from_options(&serde_json::json!({"goal": "none"}), 4).unwrap();
+    assert_eq!(off.mission.rules.goal, None);
+    for id in GoalDef::PRESETS {
+        let mut sc = scenario("zbalansowany", 3, 1);
+        sc.options = serde_json::json!({ "goal": id });
+        for i in 0..3 {
+            let record = run_one(&lab, &sc, i, true);
+            assert!(record.completed(), "{id}: {:?}", record.error);
+            let frames: Frames = serde_json::from_value(record.frames.unwrap()).unwrap();
+            assert!(frames.setup.goal.is_some());
+            let last = &frames.steps.last().unwrap().status;
+            assert_eq!(
+                last.outcome == Some(Outcome::Won),
+                !record.winners.is_empty()
+            );
+        }
+    }
+    let mut sc = scenario("zbalansowany", 3, 1);
+    sc.options = serde_json::json!({"goal": "nope"});
     assert!(lab.run_game(&sc, 1, false).error.is_some());
 }
 

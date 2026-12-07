@@ -185,6 +185,8 @@ enum Move {
     SwapWires { equipment: String, a: Spot, b: Spot },
     /// Equipment: secretly look at a wire of another seat.
     Peek { equipment: String, target: Spot },
+    /// Goal `red_hunt`: declare that a wire of another seat ends the game.
+    Declare { target: Spot },
 }
 
 /// Names of the wire types and equipment cards of one game.
@@ -270,6 +272,9 @@ impl Names<'_> {
                 card: self.card(equipment)?,
                 target: (*target).into(),
             },
+            Move::Declare { target } => Action::Declare {
+                target: (*target).into(),
+            },
         })
     }
 
@@ -323,6 +328,9 @@ impl Names<'_> {
             },
             Action::Peek { card: c, target } => Move::Peek {
                 equipment: card(c),
+                target: target.into(),
+            },
+            Action::Declare { target } => Move::Declare {
                 target: target.into(),
             },
         }
@@ -419,6 +427,22 @@ impl Names<'_> {
                 "a": spot(a), "b": spot(b),
             }),
             Event::Absorb { card } => json!({"type": "absorb", "equipment": self.id(card)}),
+            Event::Declare {
+                actor,
+                target,
+                hit,
+                no_token,
+            } => json!({
+                "type": "declare", "actor": actor, "target": spot(target), "hit": hit,
+                "no_token": no_token,
+            }),
+            Event::Mine {
+                actor,
+                target,
+                wire,
+            } => json!({
+                "type": "mine", "actor": actor, "target": spot(target), "wire": self.key(wire),
+            }),
         };
         v["n"] = json!(n);
         v

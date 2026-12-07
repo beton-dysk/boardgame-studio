@@ -562,6 +562,10 @@ export function logText(ev: WireLogEvent, ctx: TextCtx): string {
       return `${actor} ${did(ctx, ev.actor, 'zamienił')} kable (karta „${equipLabel(ctx, ev.equipment)}”): ${spotText(ctx, ev.a)} ↔ ${spotText(ctx, ev.b)}`;
     case 'absorb':
       return `Karta „${equipLabel(ctx, ev.equipment)}” pochłonęła porażkę`;
+    case 'declare':
+      return `${actor} ${did(ctx, ev.actor, 'zadeklarował')} niebezpieczny kabel: ${wireOf(ctx, ev.target)} – ${ev.hit ? 'trafienie' : 'pudło'}${noToken(ev.hit, ev.no_token)}`;
+    case 'mine':
+      return `${actor} ${did(ctx, ev.actor, 'wskazał')} zaminowany ${wireOf(ctx, ev.target)}: ${wireText(ev.wire)} – wybuch, 2 porażki`;
   }
 }
 
@@ -570,6 +574,8 @@ export const CAUSE_TEXT: Record<WireCause, string> = {
   hazard: 'Ujawniono niebezpieczny kabel.',
   turn_limit: 'Skończył się limit akcji.',
   stalemate: 'Nikt nie może już wykonać ruchu.',
+  wrong_declaration: 'Błędnie zadeklarowano niebezpieczny kabel.',
+  goal_impossible: 'Celu misji nie da się już osiągnąć.',
 };
 
 export function outcomeText(o: WireOutcome): { title: string; detail: string } {
