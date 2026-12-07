@@ -10,9 +10,9 @@
 //! - copy counts: a type with no unseen copy left cannot appear, and when
 //!   the unseen copies of a type equal the number of variables that can take
 //!   it (or that can only be it), they are fixed,
-//! - public claims: a failed guess names an own wire (stand and index) and,
-//!   with `public_claims`, its type. The named wire is thereby known to
-//!   everybody, so it is pinned to that type like a revealed wire,
+//! - public claims: a failed guess names a type (with `public_claims`). Where
+//!   the actor holds that wire is hidden from the other seats, so only the
+//!   actor's own view (where the wire is face up anyway) has the slot,
 //! - public facts of equipment and rules: the parity (residue) of a wire, the
 //!   order of two wires (`compare`), a wire that is not the type named in a
 //!   failed guess that left no token (`hidden_tokens`), and wires peeked at.
@@ -642,7 +642,8 @@ fn replay(view: &View) -> Vec<Fact> {
                     // The named own wire is public, and so is the type.
                     let named = wire.map_or(0, bit);
                     miss(&mut facts, target, named, no_token);
-                    if let Some(w) = wire {
+                    // `own` is hidden from other seats on a miss.
+                    if let (Some(w), Some(own)) = (wire, own) {
                         facts.push(Fact::Mask {
                             at: own,
                             mask: bit(w),
@@ -662,7 +663,7 @@ fn replay(view: &View) -> Vec<Fact> {
                 if let Some(named) = wires {
                     // The own wire that was not cut is public with its type.
                     for (o, w) in own.into_iter().zip(named) {
-                        if !(hit && cut == Some(w)) {
+                        if let (Some(o), false) = (o, hit && cut == Some(w)) {
                             facts.push(Fact::Mask {
                                 at: o,
                                 mask: bit(w),
@@ -693,10 +694,12 @@ fn replay(view: &View) -> Vec<Fact> {
                             at: b,
                             mask: all & !bit(w),
                         });
-                        facts.push(Fact::Mask {
-                            at: own,
-                            mask: bit(w),
-                        });
+                        if let Some(own) = own {
+                            facts.push(Fact::Mask {
+                                at: own,
+                                mask: bit(w),
+                            });
+                        }
                     }
                 } else if let (Some(c), Some(w)) = (cut, wire) {
                     // The lower index is cut when both match: a wire below

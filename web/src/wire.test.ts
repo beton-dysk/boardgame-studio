@@ -6,6 +6,7 @@ import {
   detectorReady,
   dimmedOwn,
   equipmentPlan,
+  helperUsable,
   initialUi,
   isMarking,
   logText,
@@ -17,6 +18,7 @@ import {
   ruleNotes,
   setMode,
   soloCutWires,
+  soloSpots,
   stepHint,
   tapSpot,
   tokenPool,
@@ -170,6 +172,18 @@ describe('legal move helpers', () => {
     expect(detectorReady(LEGAL.filter((m) => m.kind !== 'double_detector'))).toBe(false);
   });
 
+  it('lets me use my own unused helper only on my turn while the detector is legal', () => {
+    const v = view();
+    const mine = v.helpers[0];
+    expect(helperUsable(mine, v, LEGAL)).toBe(true);
+    expect(helperUsable({ ...mine, used: true }, v, LEGAL)).toBe(false);
+    expect(helperUsable({ ...mine, seat: 1 }, v, LEGAL)).toBe(false);
+    expect(helperUsable(mine, view({ active: 1 }), LEGAL)).toBe(false);
+    expect(helperUsable(mine, v, LEGAL.filter((m) => m.kind !== 'double_detector'))).toBe(false);
+    expect(helperUsable(mine, view({ outcome: { result: 'won' } as WireView['outcome'] }), LEGAL)).toBe(false);
+    expect(helperUsable(undefined, v, LEGAL)).toBe(false);
+  });
+
   it('aims each kind of card', () => {
     expect(equipmentPlan({ type: 'peek' })).toBe('target');
     expect(equipmentPlan({ type: 'reveal_parity', modulus: 2 })).toBe('target');
@@ -242,6 +256,40 @@ describe('guess: a target wire, then my own wire', () => {
   });
 });
 
+describe('solo cut: a mode with a confirmation', () => {
+  const solo = (wire: string) => setMode(initialUi(), { type: 'solo', wire });
+
+  it('is ready to confirm at once, with the legal solo cut of that value', () => {
+    expect(readyMove(solo('number:9'), LEGAL)).toEqual({ kind: 'solo_cut', wire: 'number:9' });
+    expect(nextStep(solo('number:9'), LEGAL)).toBe('confirm');
+  });
+
+  it('is not ready for a value that cannot be cut alone', () => {
+    expect(readyMove(solo('number:5'), LEGAL)).toBeNull();
+  });
+
+  it('makes no wire tappable while it waits', () => {
+    const ok = pickable(LEGAL, solo('number:9'));
+    expect(ok.targets.size + ok.owns.size).toBe(0);
+    expect(tapSpot(solo('number:9'), LEGAL, at(1, 0)).mode).toEqual({ type: 'solo', wire: 'number:9' });
+  });
+
+  it('toggles off when the same value is chosen again and switches to another value', () => {
+    expect(setMode(solo('number:9'), { type: 'solo', wire: 'number:9' }).mode).toEqual({ type: 'guess' });
+    expect(setMode(solo('number:9'), { type: 'solo', wire: 'number:2' }).mode).toEqual({ type: 'solo', wire: 'number:2' });
+  });
+
+  it('finds my uncut wires of the value, for the highlight', () => {
+    expect(soloSpots(view(), 'number:9')).toEqual([at(0, 2)]);
+    expect(soloSpots(view(), 'number:5')).toEqual([]);
+    expect(soloSpots(view(), 'number:6')).toEqual([]);
+  });
+
+  it('says what the cut does in the small hint', () => {
+    expect(stepHint(solo('number:9'), LEGAL, EQ)).toContain('Przetniesz wszystkie swoje kable');
+  });
+});
+
 describe('setup marks', () => {
   const marks: WireMove[] = [{ kind: 'mark', own: at(0, 0) }, { kind: 'mark', own: at(3, 0) }];
 
@@ -279,6 +327,43 @@ describe('double detector: two targets on one stand and an own wire', () => {
     let ui = setMode(initialUi(), { type: 'detector' });
     ui = tapSpot(tapSpot(tapSpot(ui, LEGAL, at(1, 1)), LEGAL, at(1, 0)), LEGAL, at(0, 0));
     expect(readyMove(ui, LEGAL)).toMatchObject({ kind: 'double_detector', own: at(0, 0) });
+  });
+});
+
+describe('double detector: select, deselect, block, cancel', () => {
+  const detector = (): ReturnType<typeof initialUi> => setMode(initialUi(), { type: 'detector' });
+
+  it('toggles a picked target by tapping it again', () => {
+    let ui = tapSpot(detector(), LEGAL, at(1, 0));
+    expect(ui.picks).toEqual([at(1, 0)]);
+    ui = tapSpot(ui, LEGAL, at(1, 0));
+    expect(ui.picks).toEqual([]);
+    ui = tapSpot(tapSpot(ui, LEGAL, at(1, 0)), LEGAL, at(1, 1));
+    expect(ui.picks).toEqual([at(1, 0), at(1, 1)]);
+    ui = tapSpot(ui, LEGAL, at(1, 1));
+    expect(ui.picks).toEqual([at(1, 0)]);
+  });
+
+  it('does not reset two picked wires when a third one is tapped', () => {
+    const two = tapSpot(tapSpot(detector(), LEGAL, at(1, 0)), LEGAL, at(1, 1));
+    expect(two.picks).toEqual([at(1, 0), at(1, 1)]);
+    // A wire on another stand that is legal on its own, one that is not legal at all, an own wire's stand.
+    expect(tapSpot(two, LEGAL, at(2, 0))).toBe(two);
+    expect(tapSpot(two, LEGAL, at(2, 1))).toBe(two);
+    expect(tapSpot(two, LEGAL, at(1, 2))).toBe(two);
+    // Only the picked wires stay tappable among the targets.
+    expect(keys(pickable(LEGAL, two).targets)).toEqual(['1:0', '1:1']);
+    // The own wire can still be chosen and changed.
+    const full = tapSpot(two, LEGAL, at(0, 0));
+    expect(readyMove(full, LEGAL)).toMatchObject({ kind: 'double_detector', own: at(0, 0) });
+    expect(tapSpot(full, LEGAL, at(3, 0)).owns).toEqual([at(3, 0)]);
+    expect(tapSpot(full, LEGAL, at(3, 0)).picks).toEqual([at(1, 0), at(1, 1)]);
+  });
+
+  it('cancel (leaving the mode) clears the picks', () => {
+    const full = tapSpot(tapSpot(tapSpot(detector(), LEGAL, at(1, 0)), LEGAL, at(1, 1)), LEGAL, at(0, 0));
+    expect(setMode(full, { type: 'detector' })).toEqual(initialUi());
+    expect(initialUi().picks).toEqual([]);
   });
 });
 
@@ -346,6 +431,30 @@ describe('log texts', () => {
     expect(logText(ev({ type: 'mark', actor: 1, own: at(1, 2), wire: 'number:7' }), text)).toBe(
       'Bot 2 oznaczył swój 3. kabel: 7',
     );
+  });
+
+  it('does not name a place for an own wire that the log hides (a miss seen by another seat)', () => {
+    expect(
+      logText(ev({ type: 'guess', actor: 1, target: at(0, 2), own: null, wire: 'number:8', hit: false, no_token: false }), text),
+    ).toBe('Bot 2 wskazał Twój 3. kabel (stojak 1/2), wybierając jeden ze swoich kabli: 8 – pudło');
+    expect(
+      logText(
+        ev({ type: 'double_guess', actor: 1, target: at(2, 0), own: [null, null], wires: ['number:1', 'number:3'], hit: false, cut: null, no_token: false }),
+        text,
+      ),
+    ).toBe('Bot 2 wskazał podwójnie 1. kabel Bota 3, wybierając dwa swoje kable: 1 lub 3 – pudło');
+    expect(
+      logText(
+        ev({ type: 'double_guess', actor: 1, target: at(2, 0), own: [null, at(1, 0)], wires: ['number:1', 'number:3'], hit: true, cut: 'number:3', no_token: false }),
+        text,
+      ),
+    ).toBe('Bot 2 wskazał podwójnie 1. kabel Bota 3, wybierając swój 1. kabel i drugi swój kabel: 1 lub 3 – trafienie (przecięto 3)');
+    expect(
+      logText(
+        ev({ type: 'double_detector', actor: 1, a: at(0, 0), b: at(0, 1), own: null, wire: 'number:6', hit: false, cut: null, no_token: false }),
+        text,
+      ),
+    ).toBe('Bot 2 użył podwójnego wykrywacza: Twój 1. kabel (stojak 1/2) i Twój 2. kabel (stojak 1/2), wybierając jeden ze swoich kabli: 6 – pudło');
   });
 
   it('describes a bot guess with the own wire it named', () => {

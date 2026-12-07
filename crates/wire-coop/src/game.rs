@@ -299,10 +299,14 @@ pub enum Event {
     /// always set on a hit, set on a miss only when `public_claims` is on.
     /// `no_token`: a miss that left the wire face down because the token pool
     /// of its value is empty (the table learns that).
+    ///
+    /// `own` is `None` in the view of any other seat after a miss: where the
+    /// actor holds the named wire is hidden information (on a hit the wire is
+    /// cut and public). The authoritative log always has it.
     Guess {
         actor: PlayerId,
         target: SlotRef,
-        own: SlotRef,
+        own: Option<SlotRef>,
         wire: Option<WireId>,
         hit: bool,
         no_token: bool,
@@ -314,10 +318,11 @@ pub enum Event {
     },
     /// A double guess. `wires` are the two named types (set on a hit and when
     /// `public_claims` is on); `cut` is the type that was cut on a hit.
+    /// Other seats only see the `own` wire that was cut (none on a miss).
     DoubleGuess {
         actor: PlayerId,
         target: SlotRef,
-        own: [SlotRef; 2],
+        own: [Option<SlotRef>; 2],
         wires: Option<[WireId; 2]>,
         hit: bool,
         cut: Option<WireId>,
@@ -325,12 +330,13 @@ pub enum Event {
     },
     /// The double detector of a helper. `wire` is the named type (always set
     /// on a hit, on a miss only when `public_claims` is on); `cut` is the
-    /// target wire that was cut on a hit.
+    /// target wire that was cut on a hit. `own` is `None` in the view of
+    /// other seats after a miss, like [`Event::Guess`].
     DoubleDetector {
         actor: PlayerId,
         a: SlotRef,
         b: SlotRef,
-        own: SlotRef,
+        own: Option<SlotRef>,
         wire: Option<WireId>,
         hit: bool,
         cut: Option<SlotRef>,
@@ -377,6 +383,44 @@ pub enum Event {
     },
     /// `absorb_failure` cancelled a failure.
     Absorb { card: usize },
+}
+
+impl Event {
+    /// The event as `viewer` may see it. Where the actor holds an own wire
+    /// that was named in a guess stays hidden unless the wire was cut: other
+    /// seats (and their bots) never learn it from a miss.
+    pub fn redacted_for(&self, viewer: PlayerId) -> Event {
+        let mut e = *self;
+        match &mut e {
+            Event::Guess {
+                actor, own, hit, ..
+            } if *actor != viewer && !*hit => *own = None,
+            Event::DoubleDetector {
+                actor, own, hit, ..
+            } if *actor != viewer && !*hit => *own = None,
+            Event::DoubleGuess {
+                actor,
+                own,
+                wires,
+                hit,
+                cut,
+                ..
+            } if *actor != viewer => {
+                // On a hit only the wire of the cut type is public.
+                let cut_at = match (*hit, *cut, *wires) {
+                    (true, Some(c), Some(w)) => w.iter().position(|&x| x == c),
+                    _ => None,
+                };
+                for (i, o) in own.iter_mut().enumerate() {
+                    if Some(i) != cut_at {
+                        *o = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+        e
+    }
 }
 
 /// Game setup choice: the wire registry, the mission to play, the equipment
@@ -1756,7 +1800,7 @@ impl Game for WireCoop {
                     self.log.push(Event::Guess {
                         actor: player,
                         target,
-                        own,
+                        own: Some(own),
                         wire: Some(named),
                         hit: true,
                         no_token: false,
@@ -1765,7 +1809,7 @@ impl Game for WireCoop {
                     self.log.push(Event::Guess {
                         actor: player,
                         target,
-                        own,
+                        own: Some(own),
                         wire: self.toggles.public_claims.then_some(named),
                         hit: false,
                         no_token: self.token_blocked(target),
@@ -1788,7 +1832,7 @@ impl Game for WireCoop {
                     self.log.push(Event::DoubleGuess {
                         actor: player,
                         target,
-                        own: [own, other],
+                        own: [Some(own), Some(other)],
                         wires: Some([named, named_other]),
                         hit: true,
                         cut: Some(actual),
@@ -1798,7 +1842,7 @@ impl Game for WireCoop {
                     self.log.push(Event::DoubleGuess {
                         actor: player,
                         target,
-                        own: [own, other],
+                        own: [Some(own), Some(other)],
                         wires: self.toggles.public_claims.then_some([named, named_other]),
                         hit: false,
                         cut: None,
@@ -1822,7 +1866,7 @@ impl Game for WireCoop {
                             actor: player,
                             a,
                             b,
-                            own,
+                            own: Some(own),
                             wire: Some(named),
                             hit: true,
                             cut: Some(hit),
@@ -1834,7 +1878,7 @@ impl Game for WireCoop {
                             actor: player,
                             a,
                             b,
-                            own,
+                            own: Some(own),
                             wire: self.toggles.public_claims.then_some(named),
                             hit: false,
                             cut: None,
@@ -1927,7 +1971,7 @@ impl Game for WireCoop {
             turn: self.turn,
             outcome: self.outcome,
             stands,
-            log: self.log.clone(),
+            log: self.log.iter().map(|e| e.redacted_for(player)).collect(),
         }
     }
 

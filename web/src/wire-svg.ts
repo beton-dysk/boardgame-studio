@@ -37,6 +37,12 @@ export interface WireDrawing {
   peeked?: boolean;
   /** Info tokens lie in the mark slot in front of the wire, not on the wire. */
   inSlot?: boolean;
+  /**
+   * A cut wire leaves the tray: draw only the terminal and a short stub with an
+   * empty tag outline (the gap keeps its position); the cut wire itself lies in
+   * front of the tray (`cutPieceSvg`).
+   */
+  stub?: boolean;
 }
 
 /** What the drawing shows, decided from state and knowledge. */
@@ -50,6 +56,8 @@ export interface WireLook {
   token: number | null;
   /** A small mark that the viewer alone knows this face-down wire. */
   secret: boolean;
+  /** The cut wire is gone from the tray: only a stub and an empty tag outline remain. */
+  stub: boolean;
 }
 
 export function wireLook(d: WireDrawing): WireLook {
@@ -72,6 +80,7 @@ export function wireLook(d: WireDrawing): WireLook {
     cut,
     token: !d.inSlot && marked && kind === 'number' ? value : null,
     secret: d.state === 'hidden' && kind !== null && (d.peeked ?? false),
+    stub: cut && (d.stub ?? false),
   };
 }
 
@@ -114,36 +123,82 @@ function upright(inner: string, un: number, cx: number, cy: number): string {
   return un === 0 ? inner : `<g transform="rotate(${un} ${cx} ${cy})">${inner}</g>`;
 }
 
+/** The tag at the foot of a wire: 36 units square (the biggest part of the drawing), y 44 to 80, middle y=62. */
 function tag(look: WireLook, un = 0): string {
   const paper = look.back
-    ? '<rect x="4" y="68" width="32" height="28" rx="6" fill="#3a3543" stroke="#5a5367" stroke-width="1.4"/>'
-    : '<rect x="4" y="68" width="32" height="28" rx="6" fill="#f4efe2" stroke="#6f685a" stroke-width="1.4"/>';
-  const hole = `<circle cx="20" cy="72.5" r="1.6" fill="${look.back ? '#5a5367' : '#6f685a'}"/>`;
-  let label: string;
+    ? '<rect x="2" y="44" width="36" height="36" rx="7" fill="#3a3543" stroke="#5a5367" stroke-width="1.4"/>'
+    : '<rect x="2" y="44" width="36" height="36" rx="7" fill="#fbf7ea" stroke="#6f685a" stroke-width="1.6"/>';
+  const hole = `<circle cx="20" cy="49" r="1.7" fill="${look.back ? '#5a5367' : '#6f685a'}"/>`;
+  return paper + hole + upright(tagLabel(look), un, 20, TAG_MID);
+}
+
+const TAG_MID = 64;
+
+/** The value (or sign) on a tag, centred around x=20 on a tag whose middle is y=64. */
+function tagLabel(look: WireLook): string {
   if (look.back) {
-    label = '<text x="20" y="90.5" text-anchor="middle" font-size="16" font-weight="800" fill="#8f8799">?</text>';
-  } else if (look.kind === 'number') {
-    const v = String(look.value);
-    label = `<text x="20" y="91" text-anchor="middle" font-size="${v.length > 1 ? 16 : 19}" font-weight="800" fill="${INK}">${v}</text>`;
-  } else if (look.kind === 'hazard') {
-    label =
-      '<path d="M20 75 L31 93 H9 Z" fill="#f5c400" stroke="#1b1b1f" stroke-width="1.4" stroke-linejoin="round"/>' +
-      '<text x="20" y="91" text-anchor="middle" font-size="13" font-weight="900" fill="#1b1b1f">!</text>';
-  } else {
-    label = `<circle cx="20" cy="84" r="6.5" fill="none" stroke="${INK}" stroke-width="2.4"/>`;
+    return '<text x="20" y="71.5" text-anchor="middle" font-size="20" font-weight="800" fill="#8f8799">?</text>';
   }
-  return paper + hole + upright(label, un, 20, 82);
+  if (look.kind === 'number') {
+    const v = String(look.value);
+    return `<text x="20" y="${v.length > 1 ? 71 : 73}" text-anchor="middle" font-size="${v.length > 1 ? 22 : 27}" font-weight="900" fill="${INK}">${v}</text>`;
+  }
+  if (look.kind === 'hazard') {
+    return (
+      '<path d="M20 54 L33 74 H7 Z" fill="#f5c400" stroke="#1b1b1f" stroke-width="1.6" stroke-linejoin="round"/>' +
+      '<text x="20" y="72" text-anchor="middle" font-size="15" font-weight="900" fill="#1b1b1f">!</text>'
+    );
+  }
+  return `<circle cx="20" cy="64" r="8" fill="none" stroke="${INK}" stroke-width="2.8"/>`;
+}
+
+/** What stays in the tray where a wire was cut: the terminal, a short stub and an empty tag outline. */
+function stubShapes(look: WireLook): string {
+  return (
+    terminal() +
+    body(16, 15, bodyFill(look), false) +
+    copperEnd(31) +
+    '<rect x="2" y="44" width="36" height="36" rx="7" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="1.4" stroke-dasharray="3 3"/>'
+  );
+}
+
+/**
+ * A cut wire as it lies in front of the tray: a short piece with copper ends and
+ * its value large on a paper tag below it. `un` keeps the tag upright.
+ */
+export function cutPieceShapes(look: WireLook): string {
+  const fill = bodyFill(look);
+  return (
+    '<g transform="rotate(-5 20 10)">' +
+    `<rect x="3" y="3" width="34" height="13" rx="6.5" fill="${fill}"/>` +
+    '<rect x="8" y="5" width="24" height="2.6" rx="1.3" fill="#fff" opacity=".3"/>' +
+    '<ellipse cx="3" cy="9.5" rx="2.4" ry="6.2" fill="#d9a05b" stroke="#8a5a21" stroke-width=".8"/>' +
+    '<ellipse cx="37" cy="9.5" rx="2.4" ry="6.2" fill="#d9a05b" stroke="#8a5a21" stroke-width=".8"/>' +
+    '</g>' +
+    '<rect x="4" y="19" width="32" height="26" rx="7" fill="#fbf7ea" stroke="#6f685a" stroke-width="1.6"/>' +
+    `<g transform="translate(0 ${32 - TAG_MID})">` +
+    tagLabel(look) +
+    '</g>'
+  );
+}
+
+export const CUT_PIECE_VIEWBOX = '0 0 40 48';
+
+/** The cut wire lying in front of a tray as an `<svg>` string (value only: no orientation). */
+export function cutPieceSvg(key: WireKey): string {
+  const look = wireLook({ key, state: 'cut' });
+  return `<svg class="w-svg w-cut-svg" viewBox="${CUT_PIECE_VIEWBOX}" aria-hidden="true" focusable="false">${cutPieceShapes(look)}</svg>`;
 }
 
 function coin(value: number, un = 0): string {
   const v = String(value);
   return upright(
-    '<circle cx="20" cy="40" r="10.5" fill="#f2b84b" stroke="#a8741a" stroke-width="1.6"/>' +
-    '<circle cx="20" cy="40" r="7.8" fill="none" stroke="#a8741a" stroke-width=".7" opacity=".6"/>' +
-    `<text x="20" y="${v.length > 1 ? 44.2 : 45}" text-anchor="middle" font-size="${v.length > 1 ? 11.5 : 13}" font-weight="800" fill="#241a05">${v}</text>`,
+    '<circle cx="20" cy="30" r="10.5" fill="#f2b84b" stroke="#a8741a" stroke-width="1.6"/>' +
+    '<circle cx="20" cy="30" r="7.8" fill="none" stroke="#a8741a" stroke-width=".7" opacity=".6"/>' +
+    `<text x="20" y="${v.length > 1 ? 34.2 : 35}" text-anchor="middle" font-size="${v.length > 1 ? 11.5 : 13}" font-weight="800" fill="#241a05">${v}</text>`,
     un,
     20,
-    40,
+    30,
   );
 }
 
@@ -162,29 +217,30 @@ function eye(): string {
 /** The inner SVG elements of one wire (no `<svg>` wrapper). */
 export function wireShapes(look: WireLook, un = 0): string {
   const fill = bodyFill(look);
+  if (look.stub) return stubShapes(look);
   if (look.cut) {
     // Two pieces with a gap; the lower one is knocked a little crooked.
     return (
       terminal() +
-      body(16, 26, fill) +
-      copperEnd(42) +
-      '<g transform="translate(1.6 0) rotate(5 20 70)">' +
-      body(50, 22, fill) +
-      copperEnd(50) +
+      body(16, 14, fill) +
+      copperEnd(30) +
+      '<g transform="translate(1.6 0) rotate(5 20 52)">' +
+      body(35, 19, fill) +
+      copperEnd(35) +
       '</g>' +
       tag(look, un)
     );
   }
   return (
     terminal() +
-    body(16, 56, fill, !look.back) +
+    body(16, 38, fill, !look.back) +
     (look.token != null ? (look.back ? coin(look.token, un) : cornerCoin()) : '') +
     tag(look, un) +
     (look.secret ? eye() : '')
   );
 }
 
-export const WIRE_VIEWBOX = '0 0 40 100';
+export const WIRE_VIEWBOX = '0 0 40 80';
 
 /**
  * Which way the terminal of a wire points on the table: `up` for the seat at the
@@ -195,9 +251,9 @@ export type Orient = 'up' | 'down' | 'left' | 'right';
 
 export const ORIENT: Record<Orient, { box: string; transform: string; un: number }> = {
   up: { box: WIRE_VIEWBOX, transform: '', un: 0 },
-  down: { box: WIRE_VIEWBOX, transform: 'rotate(180 20 50)', un: 180 },
-  right: { box: '0 0 100 40', transform: 'translate(100 0) rotate(90)', un: -90 },
-  left: { box: '0 0 100 40', transform: 'translate(0 40) rotate(-90)', un: 90 },
+  down: { box: WIRE_VIEWBOX, transform: 'rotate(180 20 40)', un: 180 },
+  right: { box: '0 0 80 40', transform: 'translate(80 0) rotate(90)', un: -90 },
+  left: { box: '0 0 80 40', transform: 'translate(0 40) rotate(-90)', un: 90 },
 };
 
 /** One wire as an `<svg>` string. Safe for innerHTML: only fixed text and digits go in. */

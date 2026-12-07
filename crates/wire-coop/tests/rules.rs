@@ -140,7 +140,7 @@ fn a_hit_cuts_exactly_the_chosen_own_wire() {
         vec![Event::Guess {
             actor: 0,
             target: at(1, 0),
-            own: at(0, 1),
+            own: Some(at(0, 1)),
             wire: Some(one),
             hit: true,
             no_token: false
@@ -165,7 +165,8 @@ fn a_wrong_guess_costs_a_failure_and_marks_the_target_only() {
     assert_eq!(g.outcome, None);
     assert_eq!(g.active, 1);
 
-    // Everybody sees the token and the named own wire.
+    // Everybody sees the token and the named type, but only the actor sees
+    // which own wire it was.
     let v = g.view(1);
     assert_eq!(v.stands[1][0].wire, Some(three));
     assert_eq!(v.stands[1][0].state, SlotState::Marked);
@@ -179,7 +180,15 @@ fn a_wrong_guess_costs_a_failure_and_marks_the_target_only() {
             hit: false,
             no_token: false,
             ..
-        } if w == one && own == at(0, 0)
+        } if w == one && own.is_none()
+    ));
+    assert!(matches!(
+        g.view(0).log[0],
+        Event::Guess { own, .. } if own == Some(at(0, 0))
+    ));
+    assert!(matches!(
+        g.log[0],
+        Event::Guess { own, .. } if own == Some(at(0, 0))
     ));
 
     // A marked wire can be targeted again and is then a sure hit.
