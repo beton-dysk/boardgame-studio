@@ -624,4 +624,4 @@ Errors: `not_your_turn` when another seat is active (also while a bot is), `ille
 | `ROOM_IDLE_HOURS` | `6` | Idle rooms are removed after this time. |
 | `MAX_ROOMS` | `500` | Most rooms at the same time. |
 | `BOT_DELAY_MS` | `2500` | Pause before each bot move in `wire-coop` rooms, so humans can follow (`civ-draft` bots answer at once). `0` plays bots at once. |
-| `CARD_BUNDLE_FILE` | unset (compose: `/card-bundle/bundle.json`) | card-forge bundle with the `civ-draft` building cards, see [`GET /api/cards`](#get-apicards). Unset keeps the built-in cards. Compose mounts the host directory `CARD_BUNDLE_DIR` (default: where card-forge publishes the game) read-only at `/card-bundle`. |
+| `CARD_BUNDLE_FILE` | unset (compose: `/card-bundle/dziewiec-twarzy-grupy/bundle.json`) | card-forge bundle with the `civ-draft` building cards, see [`GET /api/cards`](#get-apicards). Unset keeps the built-in cards. Compose mounts the host directory `CARD_BUNDLE_DIR` (default: card-forge's `public/games` directory) read-only at `/card-bundle`. The parent directory is mounted, not the game subdirectory, because card-forge recreates the game directory on publish. |
