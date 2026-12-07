@@ -294,7 +294,7 @@ main.wire section.w-marks {
    * One wire cell of the others' stands and of mine. These are the fallbacks; on a
    * desktop the stage is a size container and the cells are worked out from its
    * real height and width (see the media query below), so nothing depends on how
-   * much chrome (header, status, action bar) the page has around the table.
+   * much chrome (header, status) the page has around the table.
    */
   --cell-opp: 26px;
   --cell-me: 38px;
@@ -349,7 +349,7 @@ main.wire section.w-marks {
   .w-stage > .w-arc {
     /* The arc is 4 cells tall plus twice the swing of its turned stands, plus the head and gaps. */
     --arc-k: calc(4 + 2 * var(--swing, 0) * var(--stand-wires, 12));
-    --cell-opp: clamp(16px, min((100cqh * 0.38 - 40px) / var(--arc-k), (100cqw - 200px) / (var(--wires, 24) + 6)), 44px);
+    --cell-opp: clamp(16px, min((100cqh * 0.38 - 40px) / var(--arc-k), (100cqw - 250px) / (var(--wires, 24) + 6)), 44px);
   }
 
   .w-stage > .w-zone.z-bottom {
@@ -446,10 +446,6 @@ main.wire section.w-marks {
 
   .w-pool {
     width: 216px;
-  }
-
-  .w-pool-wrap {
-    top: 34%;
   }
 }
 
@@ -638,6 +634,7 @@ main.wire section.w-marks {
 
 .w-centre {
   grid-area: centre;
+  position: relative;
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -721,9 +718,8 @@ main.wire section.w-marks {
 
 .w-pool-wrap {
   position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
+  left: calc(100% + 3px);
+  top: 0;
   z-index: 4;
 }
 
@@ -734,8 +730,7 @@ main.wire section.w-marks {
   gap: 6px;
   width: 32px;
   padding: 10px 2px;
-  border-radius: 10px 0 0 10px;
-  border-right: 0;
+  border-radius: 10px;
   background: #5a4029;
   border-color: #8a6a43;
   color: #f4efe2;
@@ -1277,7 +1272,7 @@ main.wire .w-zoom section.w-stand {
 
 .w-big-wrap .w-card,
 .w-card.big {
-  --card-w: min(78vw, 340px, calc((100dvh - 140px) * 240 / 340));
+  --card-w: min(78vw, 340px, calc((100dvh - 210px) * 240 / 340));
   cursor: pointer;
 }
 
@@ -1301,6 +1296,158 @@ main.wire .w-zoom section.w-stand {
   border-radius: 50%;
   font-size: 22px;
   line-height: 1;
+}
+
+
+.w-big-cap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  font-size: 15px;
+  text-align: center;
+}
+
+.w-big-wrap button.w-helper-use {
+  padding: 10px 36px;
+  font-size: 16px;
+  margin: 0;
+  width: auto;
+}
+
+/* ---- The helper drawer: a tab at the right edge, slides out above the progress track ---- */
+
+.w-hd-wrap {
+  position: absolute;
+  left: calc(100% + 3px);
+  bottom: calc(100% + 6px);
+  z-index: 5;
+}
+
+.w-hd-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 32px;
+  padding: 10px 2px;
+  border-radius: 10px;
+  background: #5a4029;
+  border-color: #8a6a43;
+  color: #f4efe2;
+}
+
+.w-hd-label {
+  writing-mode: vertical-rl;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.w-hd-left {
+  font-size: 13px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: 9px;
+  min-width: 20px;
+  padding: 1px 3px;
+  text-align: center;
+}
+
+.w-hd-ico {
+  width: 12px;
+  height: 17px;
+  border-radius: 2px;
+  background: #f4efe2;
+  border: 2px solid #8a6a43;
+}
+
+.w-hd {
+  position: absolute;
+  right: calc(100% + 4px);
+  bottom: 0;
+  /* Wide enough for every helper of the table at once, as wide as the free space allows. */
+  width: max-content;
+  max-width: min(640px, calc(100vw - 96px));
+  max-height: min(70vh, 480px);
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  background: rgba(21, 19, 26, 0.97);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(16px);
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease,
+    visibility 0.2s;
+}
+
+.w-hd-wrap.open .w-hd {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(0);
+}
+
+.w-hd-item {
+  --card-w: clamp(84px, 8vw, 118px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 6px 8px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  cursor: zoom-in;
+}
+
+.w-hd-item.mine {
+  border-color: var(--accent);
+}
+
+.w-hd-item.used {
+  opacity: 0.8;
+}
+
+.w-hd-item.usable {
+  box-shadow: 0 0 0 2px var(--ok);
+}
+
+.w-hd-item .w-card {
+  cursor: inherit;
+}
+
+.w-hd-who {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.w-hd-name {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: var(--card-w);
+  text-align: center;
+  line-height: 1.15;
+}
+
+@media (max-width: 899px) {
+  .w-hd-item {
+    --card-w: 74px;
+  }
+
+  .w-hd {
+    gap: 5px;
+    padding: 6px;
+  }
 }
 
 /* ---- The side panel: log and rules ---- */
@@ -1563,91 +1710,98 @@ main.wire .w-side section {
   }
 }
 
-/* ---- The action bar ---- */
+/* ---- The confirm pill and the tray buttons (no bottom bar) ---- */
 
-main.wire section.w-action {
-  position: sticky;
-  bottom: calc(8px + env(safe-area-inset-bottom));
-  z-index: 6;
-  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.45);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* The pill floats just above my stand, over the lower edge of the middle: it never covers the stand. */
+.w-zone.z-bottom {
+  position: relative;
 }
 
-main.wire section.w-action.mine {
-  border: 2px solid var(--accent);
-}
-
-main.wire section.w-action.idle {
-  box-shadow: none;
-  position: static;
-  padding: 8px 12px;
-}
-
-.w-action p {
-  margin: 0;
-}
-
-/* The action bar sits above the zoomed stand and below the card overlay. */
-main.wire section.w-action {
-  z-index: 9;
-}
-
-/* On wide screens the bar is one row under the table (it is not sticky: the page does not scroll). */
-@media (min-width: 900px) and (min-height: 560px) {
-  main.wire section.w-action {
-    position: static;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 16px;
-    box-shadow: none;
-    padding-block: 8px;
-  }
-
-  .w-action > .w-hint {
-    flex: 1 1 260px;
-  }
-
-  .w-action button.primary {
-    width: auto;
-    padding: 10px 22px;
-  }
-}
-
-.w-picked {
-  font-size: 13px;
-  color: var(--accent);
-}
-
-.w-values {
+.w-act {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  max-width: calc(100% - 8px);
+  padding: 4px 8px;
+  background: rgba(21, 19, 26, 0.96);
+  border: 2px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+}
+
+.w-zone.z-bottom > .w-act {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 3px);
+  /* max-content: an absolutely placed box at left: 50% would only get half the width to fit in. */
+  width: max-content;
+  transform: translateX(-50%);
+  z-index: 8;
+}
+
+.w-zoom-head > .w-act {
+  position: static;
+  transform: none;
+  flex: 1 1 auto;
+  margin: 0 10px;
+  justify-content: flex-start;
+}
+
+.w-act .w-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.w-act button {
+  padding: 4px 10px;
+  font-size: 12px;
+  margin: 0;
+  width: auto;
+}
+
+.w-act button.primary {
+  margin-top: 0;
+}
+
+/* Solo cut and announcement: small buttons in the head of my own tray. */
+.w-tray-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
 }
 
 .w-solo {
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
 }
 
+.w-solo-label {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .w-solo-cut {
-  width: 52px;
-  padding: 4px;
+  width: 30px;
+  padding: 2px;
+  border-color: var(--accent);
 }
 
 .w-solo-cut .w-chip-svg {
   display: block;
+  width: 100%;
+  height: auto;
 }
 
-.w-detector {
+.w-tray-acts .w-announce {
+  padding: 2px 8px;
+  font-size: 11px;
   border-color: var(--accent);
-}
-
-.w-action button.primary {
-  margin-top: 0;
 }
 
 .w-log-list {

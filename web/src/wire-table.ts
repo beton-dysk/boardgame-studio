@@ -3,10 +3,11 @@
 // little towards me), the cut-progress track and the failure fuse are in the
 // middle, the shared cards (mission, equipment) lie at the left edge, my helper
 // card at my seat, and the info-token pool is a collapsed tab at the right
-// edge. Every wire has a mark slot in front of it (below it on my stand, above
+// edge, and the helper drawer is a second tab above the progress track. Every wire has a mark slot in front of it (below it on my stand, above
 // it on the stands across). Every wire, token, seat and card has a stable
 // element id (wire-anim.ts) so moves can be animated.
-// The action bar, the log and the rules are drawn by wire-ui.ts.
+// The confirm pill and the tray buttons are in wire-act.ts; the log and the rules
+// are drawn by wire-ui.ts.
 
 import { h } from './dom';
 import type { WireEquipment, WireHelper, WireView } from './types';
@@ -19,12 +20,14 @@ import {
   setMode,
   spotKey,
   tapSpot,
+  helperUsable,
   tokenPool,
   usableEquipment,
   wireText,
   type SlotModel,
   type StandModel,
 } from './wire';
+import { actionBar, trayActions } from './wire-act';
 import { arcOrder, arcPositions, arcSwing, myStands } from './wire-arc';
 import {
   FAILURES_ID,
@@ -77,6 +80,8 @@ export const tbl = {
   zoomed: null as number | null,
   room: '',
   poolOpen: false,
+  /** The helper drawer is slid out. */
+  helpersOpen: false,
   side: null as 'log' | 'rules' | null,
   card: null as CardRef | null,
   /** The mission card lies on its back (rules). */
@@ -254,6 +259,7 @@ function standTray(
           h('i.lg.pub', { title: 'Przecięte kable przed tacą i żetony widzą wszyscy' }, 'widzą wszyscy'),
         )
       : null,
+    stand.mine && !opts.zoomPanel && stand.index === 1 ? trayActions(ctx) : null,
     h('span.w-count', { title: 'Kable do przecięcia' }, `${stand.uncut}`),
     showHelper ? miniHelper(helper, ctx) : null,
   );
@@ -283,6 +289,12 @@ function standTray(
 }
 
 // ---- Cards ----
+
+/** Whose helper card it is, for captions: "Ty", the name of a player or "Bot 2". */
+function helperOwner(hp: WireHelper, ctx: WireTableCtx): string {
+  if (hp.seat === ctx.state.view.player) return 'Ty';
+  return ctx.text.isBot(hp.seat) ? `Bot ${hp.seat + 1}` : ctx.text.name(hp.seat);
+}
 
 function openCard(card: CardRef | null, ctx: WireTableCtx): void {
   tbl.card = card;
@@ -390,7 +402,33 @@ function cardOverlay(ctx: WireTableCtx): HTMLElement | null {
     const hp = v.helpers.find((x) => x.seat === c.seat);
     if (hp) {
       const model = helperCardModel(hp);
-      body = h('div.w-big-wrap', h(`div.w-helper${hp.used ? '.used' : ''}.big`, { 'data-used': hp.used ? '1' : '0' }, h('div.w-card', flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used))));
+      const usable = helperUsable(hp, v, ctx.state.legal);
+      body = h(
+        'div.w-big-wrap',
+        h(`div.w-helper${hp.used ? '.used' : ''}.big`, { 'data-used': hp.used ? '1' : '0', 'data-seat': hp.seat }, h('div.w-card', flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used))),
+        h(
+          'div.w-big-cap',
+          h('b', `${helperOwner(hp, ctx)}: ${hp.name}`),
+          h(`span.w-used-badge${hp.used ? '.used' : '.ready'}`, hp.used ? 'użyty' : 'gotowy'),
+        ),
+        usable
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'primary w-helper-use',
+                onclick: (e: Event) => {
+                  e.stopPropagation();
+                  // Using the helper starts the double detector: close the zoom and the drawer, pick the wires.
+                  tbl.card = null;
+                  tbl.helpersOpen = false;
+                  ctx.setUi(setMode(ctx.ui, { type: 'detector' }));
+                },
+              },
+              'Użyj',
+            )
+          : null,
+      );
     }
   } else if (c.kind === 'equipment') {
     const eq = v.equipment.find((x) => x.id === c.id);
@@ -412,6 +450,8 @@ function cardOverlay(ctx: WireTableCtx): HTMLElement | null {
 
 function centre(ctx: WireTableCtx): HTMLElement {
   const v = ctx.state.view;
+  const drawer = helperDrawer(ctx);
+  const pool = poolTab(ctx);
   return h(
     `div.w-centre${v.marking && !v.outcome ? '.marking' : ''}`,
     h('div.w-track', { id: 'w-track', title: 'Postęp cięcia' }, svgSpan('w-track-svg', trackSvg(buildTrack(v)))),
@@ -419,6 +459,62 @@ function centre(ctx: WireTableCtx): HTMLElement {
       'div.w-failures',
       { id: FAILURES_ID, title: `Porażki: ${v.failures} z ${v.failure_limit}`, 'data-failures': v.failures, 'data-limit': v.failure_limit },
       svgSpan('w-fuse', fuseSvg(v.failures, v.failure_limit)),
+    ),
+    // The two tabs sit one above the other in the right gutter, at the top edge of the middle.
+    drawer,
+    pool,
+  );
+}
+
+// ---- The helper drawer: a tab above the progress track ----
+
+/**
+ * All helper cards enlarged at once (mine first), with whose they are and whether
+ * they are used. It slides out of a tab at the right edge, over the area above
+ * the progress track (the track itself stays visible). A tap on a card enlarges
+ * it alone, with the "Użyj" button when I can use it now.
+ */
+function helperDrawer(ctx: WireTableCtx): HTMLElement | null {
+  const v = ctx.state.view;
+  if (!v.helpers.length) return null;
+  const toggle = () => {
+    tbl.helpersOpen = !tbl.helpersOpen;
+    ctx.setUi(ctx.ui);
+  };
+  const list = [...v.helpers].sort((a, b) => Number(b.seat === v.player) - Number(a.seat === v.player) || a.seat - b.seat);
+  const ready = list.filter((x) => !x.used).length;
+  return h(
+    `div.w-hd-wrap${tbl.helpersOpen ? '.open' : ''}`,
+    h(
+      'button',
+      { type: 'button', class: 'w-hd-tab', 'aria-expanded': tbl.helpersOpen, 'aria-controls': 'w-helpers', title: 'Pomocnicy: karty wszystkich graczy', onclick: toggle },
+      h('span.w-hd-ico'),
+      h('span.w-hd-label', 'Pomocnicy'),
+      h('b.w-hd-left', { title: 'Gotowi pomocnicy' }, String(ready)),
+    ),
+    h(
+      'div.w-hd',
+      { id: 'w-helpers', 'data-open': tbl.helpersOpen ? '1' : '0' },
+      list.map((hp) => {
+        const model = helperCardModel(hp);
+        const usable = helperUsable(hp, v, ctx.state.legal);
+        return h(
+          `button.w-hd-item${hp.used ? '.used' : '.ready'}${hp.seat === v.player ? '.mine' : ''}${usable ? '.usable' : ''}`,
+          {
+            type: 'button',
+            id: `hd-${helperId(hp.seat)}`,
+            'data-seat': hp.seat,
+            'data-helper': hp.id,
+            'data-used': hp.used ? '1' : '0',
+            title: `${helperOwner(hp, ctx)}: ${hp.name} (${hp.used ? 'użyty' : 'gotowy'}) – ${hp.description}`,
+            onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx),
+          },
+          h('span.w-card', flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used)),
+          h('span.w-hd-who', helperOwner(hp, ctx)),
+          h('span.w-hd-name', hp.name),
+          h(`span.w-used-badge${hp.used ? '.used' : '.ready'}`, hp.used ? 'użyty' : 'gotowy'),
+        );
+      }),
     ),
   );
 }
@@ -486,6 +582,7 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
     tbl.zoomed = null;
     tbl.card = null;
     tbl.poolOpen = false;
+    tbl.helpersOpen = false;
   }
   const seats = v.announced.length;
   const stands = buildStands(v, ctx.text.name);
@@ -523,6 +620,7 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
   arc.style.setProperty('--stand-wires', String(others.reduce((n, s) => Math.max(n, s.slots.length), 0)));
   arc.style.setProperty('--swing', String(arcSwing(pos)));
 
+  const big = tbl.zoomed === null ? undefined : stands.find((s) => s.stand === tbl.zoomed);
   const usable = v.active === v.player && !v.outcome ? usableEquipment(ctx.state.legal) : new Set<string>();
   const myHelper = v.helpers.find((x) => x.seat === v.player);
   const bottom = h(
@@ -530,6 +628,8 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
     { id: seatId(v.player), 'data-place': 'bottom', 'data-seats': v.player },
     h('div.w-mine-stands', mine.map((s) => standTray(s, false, picks, ctx))),
     myHelper ? myHelperCard(myHelper, ctx) : null,
+    // The confirm pill floats above my stand (in the zoom panel while a stand is zoomed: the panel would cover it).
+    big ? null : actionBar(ctx),
   );
   const edge = h('div.w-edge', missionEdge(ctx), v.equipment.map((eq) => equipmentCard(eq, ctx, usable)));
 
@@ -540,18 +640,16 @@ export function tableView(ctx: WireTableCtx, picks: Picks): HTMLElement {
     arc,
     centre(ctx),
     bottom,
-    poolTab(ctx),
   );
-  const big = tbl.zoomed === null ? undefined : stands.find((s) => s.stand === tbl.zoomed);
   if (big) {
     const close = () => ((tbl.zoomed = null), ctx.setUi(ctx.ui));
     const zoomHelper = v.helpers.find((hp) => hp.seat === big.seat);
     stage.append(
-      // A panel (not a full-screen cover): the wires in it can still be tapped and the action bar stays reachable.
+      // A panel (not a full-screen cover): the wires in it can still be tapped and the confirm pill sits in its head.
       h(
         'section.w-overlay.w-zoom',
         { 'aria-label': `Powiększony stojak: ${big.title}` },
-        h('div.w-zoom-head', h('b', `Powiększenie: ${big.title}`), h('button', { type: 'button', onclick: close }, 'Zamknij')),
+        h('div.w-zoom-head', h('b', `Powiększenie: ${big.title}`), actionBar(ctx), h('button', { type: 'button', onclick: close }, 'Zamknij')),
         h('div.w-zoom-body', standTray(big, false, picks, ctx, { idPrefix: 'z', zoomPanel: true }), zoomHelper ? zoomedHelper(zoomHelper, ctx) : null),
       ),
     );

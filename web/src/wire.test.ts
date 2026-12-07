@@ -6,6 +6,7 @@ import {
   detectorReady,
   dimmedOwn,
   equipmentPlan,
+  helperUsable,
   initialUi,
   isMarking,
   logText,
@@ -17,6 +18,7 @@ import {
   ruleNotes,
   setMode,
   soloCutWires,
+  soloSpots,
   stepHint,
   tapSpot,
   tokenPool,
@@ -170,6 +172,18 @@ describe('legal move helpers', () => {
     expect(detectorReady(LEGAL.filter((m) => m.kind !== 'double_detector'))).toBe(false);
   });
 
+  it('lets me use my own unused helper only on my turn while the detector is legal', () => {
+    const v = view();
+    const mine = v.helpers[0];
+    expect(helperUsable(mine, v, LEGAL)).toBe(true);
+    expect(helperUsable({ ...mine, used: true }, v, LEGAL)).toBe(false);
+    expect(helperUsable({ ...mine, seat: 1 }, v, LEGAL)).toBe(false);
+    expect(helperUsable(mine, view({ active: 1 }), LEGAL)).toBe(false);
+    expect(helperUsable(mine, v, LEGAL.filter((m) => m.kind !== 'double_detector'))).toBe(false);
+    expect(helperUsable(mine, view({ outcome: { result: 'won' } as WireView['outcome'] }), LEGAL)).toBe(false);
+    expect(helperUsable(undefined, v, LEGAL)).toBe(false);
+  });
+
   it('aims each kind of card', () => {
     expect(equipmentPlan({ type: 'peek' })).toBe('target');
     expect(equipmentPlan({ type: 'reveal_parity', modulus: 2 })).toBe('target');
@@ -239,6 +253,40 @@ describe('guess: a target wire, then my own wire', () => {
     const narrow: WireMove[] = [guess(at(1, 0), at(0, 0)), guess(at(2, 0), at(3, 0))];
     const ui = tapSpot(initialUi(), narrow, at(1, 0));
     expect(keys(dimmedOwn(view(), ui, narrow))).toEqual(['0:2', '3:0']);
+  });
+});
+
+describe('solo cut: a mode with a confirmation', () => {
+  const solo = (wire: string) => setMode(initialUi(), { type: 'solo', wire });
+
+  it('is ready to confirm at once, with the legal solo cut of that value', () => {
+    expect(readyMove(solo('number:9'), LEGAL)).toEqual({ kind: 'solo_cut', wire: 'number:9' });
+    expect(nextStep(solo('number:9'), LEGAL)).toBe('confirm');
+  });
+
+  it('is not ready for a value that cannot be cut alone', () => {
+    expect(readyMove(solo('number:5'), LEGAL)).toBeNull();
+  });
+
+  it('makes no wire tappable while it waits', () => {
+    const ok = pickable(LEGAL, solo('number:9'));
+    expect(ok.targets.size + ok.owns.size).toBe(0);
+    expect(tapSpot(solo('number:9'), LEGAL, at(1, 0)).mode).toEqual({ type: 'solo', wire: 'number:9' });
+  });
+
+  it('toggles off when the same value is chosen again and switches to another value', () => {
+    expect(setMode(solo('number:9'), { type: 'solo', wire: 'number:9' }).mode).toEqual({ type: 'guess' });
+    expect(setMode(solo('number:9'), { type: 'solo', wire: 'number:2' }).mode).toEqual({ type: 'solo', wire: 'number:2' });
+  });
+
+  it('finds my uncut wires of the value, for the highlight', () => {
+    expect(soloSpots(view(), 'number:9')).toEqual([at(0, 2)]);
+    expect(soloSpots(view(), 'number:5')).toEqual([]);
+    expect(soloSpots(view(), 'number:6')).toEqual([]);
+  });
+
+  it('says what the cut does in the small hint', () => {
+    expect(stepHint(solo('number:9'), LEGAL, EQ)).toContain('Przetniesz wszystkie swoje kable');
   });
 });
 

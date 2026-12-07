@@ -7,6 +7,7 @@ import type {
   Spot,
   WireCause,
   WireEquipment,
+  WireHelper,
   WireKey,
   WireLogEvent,
   WireMark,
@@ -215,7 +216,13 @@ export function equipmentHint(eq: Pick<WireEquipment, 'effect' | 'description'>)
 
 // ---- Interaction: pick places on top of the legal moves ----
 
-export type Mode = { type: 'guess' } | { type: 'equip'; id: string } | { type: 'announce' } | { type: 'detector' };
+export type Mode =
+  | { type: 'guess' }
+  | { type: 'equip'; id: string }
+  | { type: 'announce' }
+  | { type: 'detector' }
+  /** A solo cut of all my wires of one value, waiting for its confirmation. */
+  | { type: 'solo'; wire: WireKey };
 
 export interface WireUi {
   mode: Mode;
@@ -273,6 +280,8 @@ export function tuplesOf(legal: WireMove[], ui: WireUi): Tuple[] {
         return m.kind === 'announce';
       case 'equip':
         return 'equipment' in m && m.equipment === ui.mode.id;
+      case 'solo':
+        return false;
     }
   };
   return legal.filter(want).flatMap((m) => tupleOf(m) ?? []);
@@ -299,8 +308,25 @@ export function usableEquipment(legal: WireMove[]): Set<string> {
 /** Can the helper's double detector be used now? */
 export const detectorReady = (legal: WireMove[]): boolean => legal.some((m) => m.kind === 'double_detector');
 
+/** Can I use this helper card now (it is mine, unused, and the double detector is legal)? */
+export function helperUsable(helper: Pick<WireHelper, 'seat' | 'used'> | undefined, view: WireView, legal: WireMove[]): boolean {
+  return !!helper && helper.seat === view.player && !helper.used && view.active === view.player && !view.outcome && detectorReady(legal);
+}
+
 export function soloCutWires(legal: WireMove[]): WireKey[] {
   return bySortPos(legal.flatMap((m) => (m.kind === 'solo_cut' ? [m.wire] : [])));
+}
+
+/** My uncut wires of one value: the ones a solo cut of it would cut. */
+export function soloSpots(view: WireView, wire: WireKey): Spot[] {
+  const out: Spot[] = [];
+  view.stands.forEach((row, stand) => {
+    if (view.owners[stand] !== view.player) return;
+    row.forEach((s, slot) => {
+      if (s.state !== 'cut' && s.wire === wire) out.push({ stand, slot });
+    });
+  });
+  return out;
 }
 
 /** Can I announce one of my wires now (mission rule `communication`)? */
@@ -337,7 +363,9 @@ export function pickable(legal: WireMove[], ui: WireUi): Pickable {
 /** Starts or changes a mode; tapping the active card, helper or announce again cancels it. */
 export function setMode(ui: WireUi, mode: Mode): WireUi {
   const same =
-    ui.mode.type === mode.type && (mode.type !== 'equip' || (ui.mode.type === 'equip' && ui.mode.id === mode.id));
+    ui.mode.type === mode.type &&
+    (mode.type !== 'equip' || (ui.mode.type === 'equip' && ui.mode.id === mode.id)) &&
+    (mode.type !== 'solo' || (ui.mode.type === 'solo' && ui.mode.wire === mode.wire));
   return { mode: same ? { type: 'guess' } : mode, picks: [], owns: [] };
 }
 
@@ -381,6 +409,10 @@ export function tapSpot(ui: WireUi, legal: WireMove[], spot: Spot): WireUi {
 
 /** The legal move the current picks add up to, or null while incomplete. */
 export function readyMove(ui: WireUi, legal: WireMove[]): WireMove | null {
+  if (ui.mode.type === 'solo') {
+    const wire = ui.mode.wire;
+    return legal.find((m) => m.kind === 'solo_cut' && m.wire === wire) ?? null;
+  }
   const tuples = tuplesOf(legal, ui);
   const n = needs(tuples);
   if (ui.picks.length !== n.targets || ui.owns.length !== n.owns) return null;
@@ -555,7 +587,7 @@ export function turnText(view: WireView, ctx: TextCtx): string {
   return `Kolej: ${who}${view.marking ? ' (oznacza kabel)' : ''}`;
 }
 
-/** What the sticky bar tells me to do next while I build a move. */
+/** The small hint in the confirm pill (and its tooltip) while I build a move. */
 export function stepHint(ui: WireUi, legal: WireMove[], equipment: WireEquipment[]): string {
   const step = nextStep(ui, legal);
   if (isMarking(legal)) return 'Oznacz jeden swój kabel: dotknij go.';
@@ -563,6 +595,7 @@ export function stepHint(ui: WireUi, legal: WireMove[], equipment: WireEquipment
   const eq = mode.type === 'equip' ? equipment.find((e) => e.id === mode.id) : undefined;
   const card = eq ? `Karta „${equipmentName(eq)}”: ` : '';
   if (mode.type === 'announce') return 'Dotknij swojego kabla do ujawnienia.';
+  if (mode.type === 'solo') return `Przetniesz wszystkie swoje kable ${wireText(mode.wire)}. Potwierdź.`;
   if (mode.type === 'detector') {
     if (step === 'target') return `Wykrywacz: dwa zakryte kable z jednego stojaka (${ui.picks.length}/2).`;
     if (step === 'own') return 'Teraz swój kabel: jego wartość to strzał.';
