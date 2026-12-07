@@ -237,7 +237,8 @@ pub struct Mission {
     #[serde(default)]
     pub setup: SetupDef,
     /// Rule options (`hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`,
-    /// `communication`, `setup_marks`, `helpers`, `mark_value`).
+    /// `communication`, `setup_marks`, `helpers`, `mark_value`, `goal`,
+    /// `value_die`, `bet`, `fuse`, `bomb_in_hand`, `events`).
     #[serde(default)]
     pub rules: RulesDef,
 }
@@ -323,6 +324,208 @@ pub struct RulesDef {
     /// What a setup mark may show: `exact` (default) or `adjacent`.
     #[serde(default, skip_serializing_if = "is_exact")]
     pub mark_value: MarkValue,
+    /// Optional goal that replaces the default win condition (default: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalDef>,
+    /// Turns are driven by a 2d6 roll that picks the value to cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub value_die: bool,
+    /// A guess may be doubled: a hit gives a life back, a miss costs two.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bet: bool,
+    /// A round without any cut costs a life.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fuse: bool,
+    /// One seat holds a bomb token and may not guess; it moves on every cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bomb_in_hand: bool,
+    /// Random abilities drawn when a value is closed or a guess misses.
+    #[serde(default, skip_serializing_if = "EventsDef::is_empty")]
+    pub events: EventsDef,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// An ability that an event may draw (`rules.events`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ability {
+    /// The actor secretly sees a random face-down wire of another seat.
+    Peek,
+    /// The actor gets one guess that costs nothing and does not end the turn.
+    FreeGuess,
+    /// A life comes back (never above the mission limit).
+    ExtraLife,
+    /// The actor may put an info token on one own wire.
+    FreeToken,
+    /// A life is lost.
+    LoseLife,
+    /// Two adjacent face-down, unmarked wires of a stand change places.
+    SwapAdjacent,
+    /// Two players swap one stand each.
+    SwapStands,
+}
+
+impl Ability {
+    pub const ALL: [Ability; 7] = [
+        Ability::Peek,
+        Ability::FreeGuess,
+        Ability::ExtraLife,
+        Ability::FreeToken,
+        Ability::LoseLife,
+        Ability::SwapAdjacent,
+        Ability::SwapStands,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Ability::Peek => "peek",
+            Ability::FreeGuess => "free_guess",
+            Ability::ExtraLife => "extra_life",
+            Ability::FreeToken => "free_token",
+            Ability::LoseLife => "lose_life",
+            Ability::SwapAdjacent => "swap_adjacent",
+            Ability::SwapStands => "swap_stands",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Ability> {
+        Ability::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+/// The ability lists of `rules.events`. An empty list switches its trigger
+/// off; an ability listed twice is drawn twice as often.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventsDef {
+    /// Drawn for every value whose last wire is cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_value_closed: Vec<Ability>,
+    /// Drawn after every missed guess.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_miss: Vec<Ability>,
+}
+
+impl EventsDef {
+    pub fn is_empty(&self) -> bool {
+        self.on_value_closed.is_empty() && self.on_miss.is_empty()
+    }
+}
+
+/// Goal of a mission (`rules.goal`, tagged by `type`). It replaces the default
+/// win condition (every wire that must be cut is cut); see the README.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalDef {
+    /// Win by cutting `players + 1` game-ending wires with the extra
+    /// declaration action. A mission with fewer of them gets more from the
+    /// registry.
+    RedHunt {
+        /// A wrong declaration costs 2 failures instead of losing the game.
+        #[serde(default)]
+        forgiving: bool,
+    },
+    /// Win by cutting `length` consecutive values in ascending order.
+    Streak {
+        #[serde(default = "six")]
+        length: u32,
+        /// A miss steps back one and other cuts do not break the streak.
+        #[serde(default)]
+        forgiving: bool,
+    },
+    /// Win when the stands of one seat are empty.
+    Vip {
+        /// The seat; absent means a random one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<usize>,
+    },
+    /// Like `vip`, but the last wire of the seat cannot be cut while another
+    /// seat holds a wire.
+    Core {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<usize>,
+    },
+    /// Some values are mined; win when every other wire is cut.
+    Minefields {
+        /// How many random values are mined.
+        #[serde(default = "two")]
+        count: u32,
+        /// The mined values; when given, `count` is ignored.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<u32>,
+    },
+    /// Win after cutting a pair of `values` different values.
+    Collector {
+        #[serde(default = "eight")]
+        values: u32,
+    },
+}
+
+fn six() -> u32 {
+    6
+}
+
+fn eight() -> u32 {
+    8
+}
+
+impl GoalDef {
+    /// Ids of the ready-made goals (lab scenarios and `wire-sim --goal`).
+    pub const PRESETS: [&'static str; 8] = [
+        "red_hunt",
+        "red_hunt_forgiving",
+        "streak",
+        "streak_forgiving",
+        "vip",
+        "core",
+        "minefields",
+        "collector",
+    ];
+
+    /// The ready-made goal with this id, with the default numbers.
+    pub fn preset(id: &str) -> Option<GoalDef> {
+        Some(match id {
+            "red_hunt" => GoalDef::RedHunt { forgiving: false },
+            "red_hunt_forgiving" => GoalDef::RedHunt { forgiving: true },
+            "streak" => GoalDef::Streak {
+                length: six(),
+                forgiving: false,
+            },
+            "streak_forgiving" => GoalDef::Streak {
+                length: six(),
+                forgiving: true,
+            },
+            "vip" => GoalDef::Vip { seat: None },
+            "core" => GoalDef::Core { seat: None },
+            "minefields" => GoalDef::Minefields {
+                count: two(),
+                values: Vec::new(),
+            },
+            "collector" => GoalDef::Collector { values: eight() },
+            _ => return None,
+        })
+    }
+
+    /// The id of the goal's kind and variant (numbers are not part of it).
+    pub fn id(&self) -> &'static str {
+        match self {
+            GoalDef::RedHunt { forgiving: false } => "red_hunt",
+            GoalDef::RedHunt { forgiving: true } => "red_hunt_forgiving",
+            GoalDef::Streak {
+                forgiving: false, ..
+            } => "streak",
+            GoalDef::Streak {
+                forgiving: true, ..
+            } => "streak_forgiving",
+            GoalDef::Vip { .. } => "vip",
+            GoalDef::Core { .. } => "core",
+            GoalDef::Minefields { .. } => "minefields",
+            GoalDef::Collector { .. } => "collector",
+        }
+    }
 }
 
 fn is_exact(v: &MarkValue) -> bool {
@@ -340,7 +543,53 @@ impl Default for RulesDef {
             setup_marks: true,
             helpers: true,
             mark_value: MarkValue::Exact,
+            goal: None,
+            value_die: false,
+            bet: false,
+            fuse: false,
+            bomb_in_hand: false,
+            events: EventsDef::default(),
         }
+    }
+}
+
+impl RulesDef {
+    /// Ids of the switchable turn rules (lab scenarios and `wire-sim
+    /// --rules`).
+    pub const TURN_RULES: [&'static str; 4] = ["value_die", "bet", "fuse", "bomb_in_hand"];
+
+    /// Switches the turn rule with this id on. False for an unknown id.
+    pub fn enable(&mut self, id: &str) -> bool {
+        match id {
+            "value_die" => self.value_die = true,
+            "bet" => self.bet = true,
+            "fuse" => self.fuse = true,
+            "bomb_in_hand" => self.bomb_in_hand = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The turn rules and event lists that are on, as short texts (for the
+    /// simulator output).
+    pub fn modules(&self) -> Vec<String> {
+        let on = [self.value_die, self.bet, self.fuse, self.bomb_in_hand];
+        let mut out: Vec<String> = Self::TURN_RULES
+            .iter()
+            .zip(on)
+            .filter(|(_, on)| *on)
+            .map(|(id, _)| id.to_string())
+            .collect();
+        for (name, list) in [
+            ("on_value_closed", &self.events.on_value_closed),
+            ("on_miss", &self.events.on_miss),
+        ] {
+            if !list.is_empty() {
+                let ids: Vec<&str> = list.iter().map(|a| a.id()).collect();
+                out.push(format!("{name}={}", ids.join("+")));
+            }
+        }
+        out
     }
 }
 
@@ -404,6 +653,15 @@ impl MissionSet {
                     "missions: `{}` has an empty group in `sequence`",
                     m.id
                 ));
+            }
+            let bad_goal = match &m.rules.goal {
+                Some(GoalDef::Streak { length, .. }) => *length < 2,
+                Some(GoalDef::Minefields { count, values }) => *count == 0 && values.is_empty(),
+                Some(GoalDef::Collector { values }) => *values == 0,
+                _ => false,
+            };
+            if bad_goal {
+                return err(format!("missions: `{}` has a goal that is too small", m.id));
             }
             if m.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
                 return err(format!("missions: `{}` has an empty title", m.id));
@@ -510,6 +768,43 @@ pub fn resolve_wires(registry: &Registry, mission: &Mission) -> Result<Vec<WireT
         return err(format!("mission `{}` has no wire to cut", mission.id));
     }
     Ok(table)
+}
+
+/// Adds game-ending wires of the registry (one copy of types the mission does
+/// not use, spread over the sort positions) until `table` holds `need` of
+/// them. The table stays sorted.
+pub fn add_hazards(
+    registry: &Registry,
+    mission: &str,
+    table: &mut Vec<WireType>,
+    need: u32,
+) -> Result<(), DataError> {
+    let have: u32 = table
+        .iter()
+        .filter(|t| t.ends_game_on_cut)
+        .map(|t| t.copies)
+        .sum();
+    let missing = need.saturating_sub(have) as usize;
+    if missing == 0 {
+        return Ok(());
+    }
+    let free: Vec<WireType> = registry
+        .all_types()
+        .into_iter()
+        .filter(|t| t.ends_game_on_cut && !table.iter().any(|o| o.key == t.key))
+        .collect();
+    if free.len() < missing || table.len() + missing > MAX_TYPES {
+        return err(format!(
+            "mission `{mission}`: the goal needs {need} game-ending wires, the registry has too few"
+        ));
+    }
+    for i in 0..missing {
+        let mut t = free[(2 * i + 1) * free.len() / (2 * missing)].clone();
+        t.copies = 1;
+        table.push(t);
+    }
+    table.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    Ok(())
 }
 
 /// Resolves the `sequence` of `mission` against the wire `table`: one list of

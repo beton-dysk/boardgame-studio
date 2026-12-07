@@ -76,11 +76,17 @@ pub fn agents(kind: AgentKind, players: usize, seed: u64) -> Vec<Box<dyn Agent<W
 /// wire or costs a failure, and free actions are limited by the card uses, one
 /// announcement and one setup mark per seat: the bound is never reached.
 pub fn step_bound(game: &WireCoop, players: usize) -> usize {
-    4 * game.wires.iter().map(|t| t.copies as usize).sum::<usize>()
+    let bound = 4 * game.wires.iter().map(|t| t.copies as usize).sum::<usize>()
         + 4 * game.failure_limit as usize
         + game.uses_left.iter().sum::<u32>() as usize
         + 2 * players
-        + 16
+        + 16;
+    if game.rules.has_modules() {
+        // Passes, free guesses and lives that come back add steps.
+        8 * (players + 1) * bound
+    } else {
+        bound
+    }
 }
 
 /// Plays one game to the end.
@@ -155,6 +161,12 @@ pub struct Summary {
     pub agent: AgentKind,
     /// Ids of the equipment cards of the team.
     pub equipment: Vec<String>,
+    /// Id of the mission's goal, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    /// The turn rules and event lists of the mission, if any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
     pub seed: u64,
     pub games: u64,
     pub wins: u64,
@@ -163,7 +175,8 @@ pub struct Summary {
     pub ci95_high: f64,
     pub avg_failures: f64,
     pub avg_turns: f64,
-    /// Losses by cause (`failure_limit`, `hazard`, `turn_limit`, `stalemate`).
+    /// Losses by cause (`failure_limit`, `hazard`, `turn_limit`, `stalemate`,
+    /// and with a goal `wrong_declaration` and `goal_impossible`).
     pub losses: BTreeMap<String, u64>,
 }
 
@@ -174,6 +187,9 @@ const LOSS_CAUSES: [LossCause; 4] = [
     LossCause::TurnLimit,
     LossCause::Stalemate,
 ];
+
+/// The columns that CSV adds when a row has a goal.
+const GOAL_LOSS_CAUSES: [LossCause; 2] = [LossCause::WrongDeclaration, LossCause::GoalImpossible];
 
 /// Summarizes the records of a batch.
 pub fn summarize(
@@ -202,6 +218,8 @@ pub fn summarize(
         players,
         agent,
         equipment: Vec::new(),
+        goal: None,
+        rules: Vec::new(),
         seed,
         games,
         wins,
@@ -231,9 +249,17 @@ pub fn simulate(
 }
 
 impl Summary {
-    /// Records the equipment of `config` in the summary.
+    /// Records the equipment, the goal and the turn rules of `config` in the
+    /// summary.
     pub fn with_config(mut self, config: &Config) -> Summary {
         self.equipment = config.equipment.iter().map(|c| c.id.clone()).collect();
+        self.goal = config
+            .mission
+            .rules
+            .goal
+            .as_ref()
+            .map(|g| g.id().to_string());
+        self.rules = config.mission.rules.modules();
         self
     }
 }
@@ -246,9 +272,17 @@ pub fn compare_players(mission: &Mission) -> std::ops::RangeInclusive<usize> {
 /// A plain-text table of summaries: mission, players, win rate, 95%
 /// confidence interval, average failures and turns.
 pub fn format_table(rows: &[Summary]) -> String {
+    let name = |r: &Summary| {
+        let tags: Vec<&str> = r.goal.iter().chain(&r.rules).map(String::as_str).collect();
+        if tags.is_empty() {
+            r.mission.clone()
+        } else {
+            format!("{} [{}]", r.mission, tags.join(", "))
+        }
+    };
     let width = rows
         .iter()
-        .map(|r| r.mission.len())
+        .map(|r| name(r).len())
         .chain([7])
         .max()
         .unwrap_or(7);
@@ -259,7 +293,7 @@ pub fn format_table(rows: &[Summary]) -> String {
     for r in rows {
         out.push_str(&format!(
             "{:<width$}  {:>7}  {:>7.2}%  {:>6.2}% - {:>6.2}%  {:>12.2}  {:>9.1}\n",
-            r.mission,
+            name(r),
             r.players,
             100.0 * r.win_rate,
             100.0 * r.ci95_low,
@@ -286,8 +320,20 @@ pub fn to_csv(rows: &[Summary]) -> String {
         "mission,players,agent,equipment,games,seed,wins,win_rate,ci95_low,ci95_high,\
          avg_failures,avg_turns",
     );
-    for cause in LOSS_CAUSES {
+    let mut causes = LOSS_CAUSES.to_vec();
+    let goals = rows.iter().any(|r| r.goal.is_some());
+    if goals {
+        causes.extend(GOAL_LOSS_CAUSES);
+    }
+    for cause in &causes {
         out.push_str(&format!(",loss_{}", cause.as_str()));
+    }
+    if goals {
+        out.push_str(",goal");
+    }
+    let modules = rows.iter().any(|r| !r.rules.is_empty());
+    if modules {
+        out.push_str(",rules");
     }
     out.push('\n');
     for r in rows {
@@ -306,8 +352,14 @@ pub fn to_csv(rows: &[Summary]) -> String {
             r.avg_failures,
             r.avg_turns
         ));
-        for cause in LOSS_CAUSES {
+        for cause in &causes {
             out.push_str(&format!(",{}", r.losses.get(cause.as_str()).unwrap_or(&0)));
+        }
+        if goals {
+            out.push_str(&format!(",{}", r.goal.as_deref().unwrap_or("")));
+        }
+        if modules {
+            out.push_str(&format!(",{}", csv_field(&r.rules.join(";"))));
         }
         out.push('\n');
     }

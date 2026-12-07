@@ -19,6 +19,10 @@
 //!   A `swap_wires` re-sorts two stands, so it makes the earlier slot-bound
 //!   facts of those two stands stale: they are dropped.
 //!
+//! - the turn rules and events: a `not X` mark of `value_die` rules the value
+//!   out, and after `swap_adjacent` the rows are read in their public sorted
+//!   order ([`crate::game::ModuleState::order`]) instead of as they lie.
+//!
 //! The domains are exact for what the bot needs most: a guess whose slot has
 //! a single possible type is certain. A wire pinned by a public claim counts
 //! as known, so the sampler is uniform over the fills of the *remaining*
@@ -178,6 +182,7 @@ impl<'a> Knowledge<'a> {
         // type (the own wire named in a failed guess).
         let mut facts = replay(view);
         facts.extend(mark_facts(view));
+        facts.extend(not_facts(view));
         let mut known: Vec<Vec<Option<WireId>>> = view
             .stands
             .iter()
@@ -232,15 +237,18 @@ impl<'a> Knowledge<'a> {
             let start = vars.len();
             let mut of = vec![usize::MAX; row.len()];
             if view.owners[st] != me {
-                // Nearest known wire on the right of every slot.
+                // Everything here goes by rank in the sorted order of the row.
+                let place = |rank: usize| view.modules.sorted_slot(st, rank);
+                // Nearest known wire on the right of every rank.
                 let mut right = vec![n_types - 1; row.len() + 1];
-                for i in (0..row.len()).rev() {
-                    right[i] = row[i].unwrap_or(right[i + 1]);
+                for rank in (0..row.len()).rev() {
+                    right[rank] = row[place(rank)].unwrap_or(right[rank + 1]);
                 }
                 let mut left = 0;
                 let mut open = false;
-                for (i, w) in row.iter().enumerate() {
-                    match *w {
+                for (rank, &hi) in right.iter().take(row.len()).enumerate() {
+                    let i = place(rank);
+                    match row[i] {
                         Some(w) => {
                             left = w;
                             open = false;
@@ -251,7 +259,7 @@ impl<'a> Knowledge<'a> {
                                     start: vars.len(),
                                     end: vars.len(),
                                     lo: left,
-                                    hi: right[i],
+                                    hi,
                                 });
                                 open = true;
                             }
@@ -259,7 +267,7 @@ impl<'a> Knowledge<'a> {
                             gap_of.push(gaps.len() - 1);
                             of[i] = vars.len();
                             vars.push(Var { stand: st, slot: i });
-                            domains.push(avail & range(left, right[i]));
+                            domains.push(avail & range(left, hi));
                         }
                     }
                 }
@@ -601,6 +609,32 @@ fn mark_facts(view: &View) -> Vec<Fact> {
     facts
 }
 
+/// Facts from the `not X` marks of `value_die`. Like [`mark_facts`] they sit
+/// on the current slots.
+fn not_facts(view: &View) -> Vec<Fact> {
+    let n_types = view.wires.len();
+    let mut facts = Vec::new();
+    for (stand, row) in view.stands.iter().enumerate() {
+        for (slot, s) in row.iter().enumerate() {
+            if s.not_values == 0 {
+                continue;
+            }
+            let mask = (0..n_types)
+                .filter(|&t| {
+                    view.wires[t]
+                        .value
+                        .is_none_or(|v| v >= 64 || s.not_values & (1 << v) == 0)
+                })
+                .fold(0, |m, t| m | bit(t));
+            facts.push(Fact::Mask {
+                at: SlotRef { stand, slot },
+                mask,
+            });
+        }
+    }
+    facts
+}
+
 /// Replays the public log into the facts bound to slots (as of the moment
 /// they were learned). Slots that a fact pins to one type are treated as
 /// known by [`Knowledge::new`].
@@ -747,12 +781,56 @@ fn replay(view: &View) -> Vec<Fact> {
                 // Both stands were sorted again: their slots changed.
                 facts.retain(|f| !f.touches(a.stand) && !f.touches(b.stand));
             }
+            // The two wires changed places: what is known about them too.
+            Event::Crossed { a: x, b: y } => {
+                let moved = |r: &mut SlotRef| {
+                    if *r == x {
+                        *r = y;
+                    } else if *r == y {
+                        *r = x;
+                    }
+                };
+                for fact in &mut facts {
+                    match fact {
+                        Fact::Mask { at, .. } => moved(at),
+                        Fact::Order { a, b, .. } => {
+                            moved(a);
+                            moved(b);
+                        }
+                    }
+                }
+            }
+            // A forgiven wrong declaration: the wire does not end the game.
+            Event::Declare {
+                target,
+                hit: false,
+                no_token,
+                ..
+            } => {
+                let hazards = (0..n_types)
+                    .filter(|&t| view.wires[t].ends_game_on_cut)
+                    .fold(0, |m, t| m | bit(t));
+                miss(&mut facts, target, hazards, no_token);
+            }
             // A setup mark pins nothing here: under `exact` the view shows the
             // wire, under `adjacent` see `mark_facts`.
             Event::Mark { .. }
             | Event::SoloCut { .. }
             | Event::Peek { .. }
-            | Event::Absorb { .. } => {}
+            | Event::Absorb { .. }
+            // The wire of a hit or of a mine is cut, so the view shows it.
+            | Event::Declare { .. }
+            | Event::Mine { .. }
+            // Turn rules and events: their facts are in the view itself.
+            | Event::Roll { .. }
+            | Event::Pass { .. }
+            | Event::NoTaker { .. }
+            | Event::Bet { .. }
+            | Event::FreeGuess { .. }
+            | Event::FreeToken { .. }
+            | Event::Fuse
+            | Event::Ability { .. }
+            | Event::StandSwap { .. } => {}
         }
     }
     facts

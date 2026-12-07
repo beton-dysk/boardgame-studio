@@ -186,11 +186,53 @@ Replays the single game with this `seed` (as listed in `games`) **with a trace**
   "matches_stored": true,
   "warning": null,
   "record": {"seed": 11400714819323198485, "scores": [41, 38, 30], "...": "...",
-             "trace": {"steps": [{"seats": [0], "actions": [{}], "text": "..."}]}}
+             "trace": {"steps": [{"seats": [0], "actions": [{}], "text": "..."}]},
+             "frames": {"version": 1, "...": "wire-coop only, see below"}}
 }
 ```
 
-`build_id` is the build now running on the server, `run_build_id` the one that played the run. When they differ, `warning` explains that the replay can differ from the stored record; it is also set when the replay differs although the builds match. `matches_stored` says whether the replayed record (without trace) equals the stored one. At most two replays run at the same time.
+`build_id` is the build now running on the server, `run_build_id` the one that played the run. When they differ, `warning` explains that the replay can differ from the stored record; it is also set when the replay differs although the builds match. `matches_stored` says whether the replayed record (without trace and frames) equals the stored one. At most two replays run at the same time.
+
+#### Replay frames (`record.frames`, wire-coop)
+
+What a viewer needs to draw the table step by step. It is an **omniscient spectator view**: every wire of every stand is listed and events are unredacted. Games without frames (`civ-draft`) omit the field, and run files never store it. Frames are deterministic like the rest of the replay.
+
+```json
+{
+  "version": 1,
+  "setup": {
+    "mission": "example-basic", "players": 3, "failure_limit": 3,
+    "wires": [{"key": "number:1", "kind": "number", "value": 1, "pos": 1.0,
+               "copies": 4, "ends_game_on_cut": false, "nameable": true}],
+    "equipment": [], "helpers": ["..."], "helper_of": [0, 1, 2],
+    "owners": [0, 1, 2], "start": 0
+  },
+  "initial": {
+    "stands": [[{"wire": 0, "state": "hidden", "mark": null}]],
+    "failures": 0, "turn": 0, "active": 0, "marking": true,
+    "uses_left": [], "helper_used": [false, false, false], "outcome": null
+  },
+  "steps": [
+    {
+      "actor": 0,
+      "action": {"type": "mark", "own": {"stand": 0, "slot": 0}},
+      "events": [{"type": "mark", "actor": 0, "own": {"stand": 0, "slot": 0}, "wire": 0}],
+      "changes": [{"stand": 0, "slot": 0, "wire": 0, "state": "marked",
+                   "mark": {"value": 0, "exact": true}}],
+      "failures": 0, "turn": 0, "active": 1, "marking": true,
+      "uses_left": [], "helper_used": [false, false, false], "outcome": null
+    }
+  ]
+}
+```
+
+- A wire id (`wire`, `mark.value`) indexes `setup.wires`; `card` in actions and events indexes `setup.equipment`; `helper_of` indexes `setup.helpers`; `owners[stand]` is the seat holding the stand. Seats, stands and slots are 0-based.
+- Wire Co-op has an `enum` option `goal` (default `none`: the mission as written; else `red_hunt`, `red_hunt_forgiving`, `streak`, `streak_forgiving`, `vip`, `core`, `minefields`, `collector`; see the crate README). With a goal, `setup.goal` describes it, steps of a streak carry `streak` (`{"value", "length"}`), actions may be `declare`, events `declare` and `mine`, and loss causes also `wrong_declaration` and `goal_impossible`. A goal the mission cannot play gives failed game records.
+- Wire Co-op has `multi` options `rules` (`value_die`, `bet`, `fuse`, `bomb_in_hand`), `on_value_closed` and `on_miss` (event abilities: `peek`, `free_guess`, `extra_life`, `free_token`, `lose_life`, `swap_adjacent`, `swap_stands`), all empty by default; see the crate README. With them, actions may be `bet_guess`, `pass`, `free_guess` and `free_token`, events `roll` (`dice`, `value`), `pass`, `no_taker` (`value`), `bet`, `free_guess`, `free_token` (`actor`, `own`, `wire`), `fuse`, `ability` (`actor`, `trigger`: `value_closed` or `miss`, `ability`, `target` of a peek or `null`), `crossed` (`a`, `b`: two places that changed places) and `stand_swap` (`a`, `b`: stand numbers). Steps carry `die` (`{"dice", "value"}`) while a roll is on offer, `bomb` (the holder's seat) and `owners` once stands have changed hands (else `setup.owners`); slots in `changes` carry `not_values` (bit `X` set: the wire is not `X`) when not zero. `value_die` with `fuse` or with the goal `red_hunt` gives failed game records.
+- `steps[i]` matches `record.trace.steps[i]`. `action` and `events` are the serialized `Action` and `Event` of `crates/wire-coop/src/game.rs`; `state` is `hidden`, `marked` or `cut`.
+- For the table after step `i`, start from `initial.stands` and overwrite the places listed in `changes` of steps `0..=i`. Rows never change length. The counters in each step are the values after it.
+- `outcome` is `null` until the game ends, then `{"result": "won"}` or `{"result": "lost", "cause": "..."}`.
+- Size: one frame per step (bounded by the game's step limit), holding only the changed places; a game stays well below 512 KB.
 
 ### `GET /api/lab/compare?a={id}&b={id}`
 

@@ -421,6 +421,29 @@ async fn game_log_is_deterministic_and_warns_on_other_build() {
 }
 
 #[tokio::test]
+async fn wire_coop_log_has_replay_frames() {
+    let dir = temp_dir("frames");
+    let (_state, app) = app_with(lab_settings(&dir));
+    let profiles = profiles_of(&app, "wire-coop").await;
+    let id = run_to_end(&app, scenario("wire-coop", 3, &profiles, 3, 5)).await;
+    let games = get(&app, &format!("/api/lab/runs/{id}/games?sort=index")).await.body;
+    let stored = &games["games"][1];
+    assert!(stored.get("frames").is_none());
+    let seed = stored["seed"].as_u64().unwrap();
+
+    let log = get(&app, &format!("/api/lab/runs/{id}/games/{seed}/log")).await.body;
+    assert_eq!(log["matches_stored"], true);
+    let frames = &log["record"]["frames"];
+    let steps = frames["steps"].as_array().unwrap();
+    assert_eq!(steps.len() as u64, stored["steps"].as_u64().unwrap());
+    assert!(!frames["initial"]["stands"].as_array().unwrap().is_empty());
+    let last = steps.last().unwrap();
+    assert_eq!(last["turn"].as_f64(), stored["metrics"][0]["turns"].as_f64());
+    let result = if stored["outcome"] == "won" { "won" } else { "lost" };
+    assert_eq!(last["outcome"]["result"], result);
+}
+
+#[tokio::test]
 async fn compare_pairs_runs_by_seed() {
     let dir = temp_dir("compare");
     let (_state, app) = app_with(lab_settings(&dir));

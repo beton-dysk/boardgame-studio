@@ -264,6 +264,8 @@ export interface WireTableCtx {
   room: string;
   /** Mission texts, when the game list has been loaded. */
   mission: MissionInfo | null;
+  /** A replay viewer watches: no seat is "mine" in the texts. */
+  spectator?: boolean;
   setUi(ui: WireUi): void;
   act(move: WireMove): void;
   playAgain(): void;

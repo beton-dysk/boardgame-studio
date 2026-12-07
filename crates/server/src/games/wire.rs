@@ -185,6 +185,16 @@ enum Move {
     SwapWires { equipment: String, a: Spot, b: Spot },
     /// Equipment: secretly look at a wire of another seat.
     Peek { equipment: String, target: Spot },
+    /// Goal `red_hunt`: declare that a wire of another seat ends the game.
+    Declare { target: Spot },
+    /// Rule `bet`: a guess with doubled stakes.
+    BetGuess { target: Spot, own: Spot },
+    /// Rules `value_die` and `bomb_in_hand`: pass.
+    Pass,
+    /// Event ability: a guess whose miss costs nothing.
+    FreeGuess { target: Spot, own: Spot },
+    /// Event ability: an info token on an own wire.
+    FreeToken { own: Spot },
 }
 
 /// Names of the wire types and equipment cards of one game.
@@ -270,6 +280,19 @@ impl Names<'_> {
                 card: self.card(equipment)?,
                 target: (*target).into(),
             },
+            Move::Declare { target } => Action::Declare {
+                target: (*target).into(),
+            },
+            Move::BetGuess { target, own } => Action::BetGuess {
+                target: (*target).into(),
+                own: (*own).into(),
+            },
+            Move::Pass => Action::Pass,
+            Move::FreeGuess { target, own } => Action::FreeGuess {
+                target: (*target).into(),
+                own: (*own).into(),
+            },
+            Move::FreeToken { own } => Action::FreeToken { own: (*own).into() },
         })
     }
 
@@ -325,6 +348,19 @@ impl Names<'_> {
                 equipment: card(c),
                 target: target.into(),
             },
+            Action::Declare { target } => Move::Declare {
+                target: target.into(),
+            },
+            Action::BetGuess { target, own } => Move::BetGuess {
+                target: target.into(),
+                own: own.into(),
+            },
+            Action::Pass => Move::Pass,
+            Action::FreeGuess { target, own } => Move::FreeGuess {
+                target: target.into(),
+                own: own.into(),
+            },
+            Action::FreeToken { own } => Move::FreeToken { own: own.into() },
         }
     }
 
@@ -419,6 +455,42 @@ impl Names<'_> {
                 "a": spot(a), "b": spot(b),
             }),
             Event::Absorb { card } => json!({"type": "absorb", "equipment": self.id(card)}),
+            Event::Declare {
+                actor,
+                target,
+                hit,
+                no_token,
+            } => json!({
+                "type": "declare", "actor": actor, "target": spot(target), "hit": hit,
+                "no_token": no_token,
+            }),
+            Event::Mine {
+                actor,
+                target,
+                wire,
+            } => json!({
+                "type": "mine", "actor": actor, "target": spot(target), "wire": self.key(wire),
+            }),
+            Event::Roll { dice, value } => json!({"type": "roll", "dice": dice, "value": value}),
+            Event::Pass { actor } => json!({"type": "pass", "actor": actor}),
+            Event::NoTaker { value } => json!({"type": "no_taker", "value": value}),
+            Event::Bet { actor } => json!({"type": "bet", "actor": actor}),
+            Event::FreeGuess { actor } => json!({"type": "free_guess", "actor": actor}),
+            Event::FreeToken { actor, own, wire } => json!({
+                "type": "free_token", "actor": actor, "own": spot(own), "wire": self.key(wire),
+            }),
+            Event::Fuse => json!({"type": "fuse"}),
+            Event::Ability {
+                actor,
+                trigger,
+                ability,
+                target,
+            } => json!({
+                "type": "ability", "actor": actor, "trigger": trigger, "ability": ability,
+                "target": target.map(spot),
+            }),
+            Event::Crossed { a, b } => json!({"type": "crossed", "a": spot(a), "b": spot(b)}),
+            Event::StandSwap { a, b } => json!({"type": "stand_swap", "a": a, "b": b}),
         };
         v["n"] = json!(n);
         v

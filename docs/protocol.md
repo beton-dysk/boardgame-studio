@@ -544,6 +544,8 @@ Every entry has `n` (its position in the log) and `type`. Wires are keys, equipm
 | `swap` | `actor`, `equipment`, `a`, `b` | `swap_wires`: two wires swapped blindly. Slots are as they were before the stands were sorted again. |
 | `absorb` | `equipment` | `absorb_failure` cancelled a failure. |
 
+Mission goals (crate README) are used by the simulation lab only: rooms play missions without them, so the move `{"kind": "declare", "target": …}`, the events `declare` (`actor`, `target`, `hit`, `no_token`) and `mine` (`actor`, `target`, `wire`) and the causes `wrong_declaration` and `goal_impossible` do not occur here. The same holds for the turn rules and events (crate README): the moves `bet_guess`, `pass`, `free_guess` and `free_token` and the events `roll`, `pass`, `no_taker`, `bet`, `free_guess`, `free_token`, `fuse`, `ability`, `crossed` and `stand_swap` do not occur here.
+
 #### Moves
 
 A move is a flat object with a `kind`. `legal` holds every move the seat may make now, and `act` accepts exactly those (equipment moves also need uses left).

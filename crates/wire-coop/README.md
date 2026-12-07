@@ -54,6 +54,45 @@ All are optional and set in the `rules` and `setup` objects of a mission (detail
 | `rules.helpers` | Every player gets a helper card (default `true`). |
 | `rules.mark_value` | What a setup mark may show: `exact` (default, the wire's own value) or `adjacent` (its value or one below or above; see [Mark slots](#rules)). |
 | `rules.communication` | Every player may announce the type of one of their own face-down wires once per game (a free action); it gets a public info token when the pool of its value allows. |
+| `rules.goal` | An optional [goal](#goals) that replaces the win condition (default: none). |
+
+### Goals
+
+A goal is data (`"rules": {"goal": {"type": "streak", "length": 6}}`), at most one per mission, and public: `View.rules.goal` carries it with the random choices made (`target`, `seat`, mined `values`). The built-in missions have none; the lab (option `goal`) and `wire-sim --goal <id>` put one on any mission. All the other ways to lose (failure limit, hazard, turn limit, stalemate) stay.
+
+| `type` (preset ids) | Win | Rules |
+|---|---|---|
+| `red_hunt` (`red_hunt`, `red_hunt_forgiving`) | Cut `players + 1` game-ending wires. | A mission with fewer of them gets more from the registry (one copy each, spread over the positions). Extra main action `declare`: point at a wire of another seat and call it game-ending. Right: it is cut. Wrong: the game is lost (`wrong_declaration`); with `forgiving` it costs 2 failures and the wire gets a token. A declaration needs no own wire. A normal guess at a game-ending wire still loses. |
+| `streak` (`streak`, `streak_forgiving`) | Cut `length` (6) consecutive values in ascending order. | One cutting move (guess, detector, solo cut) is one step. A miss resets the streak; a cut of any other value starts a new one at that value, a wire without a number resets it. With `forgiving` a miss steps back one and other cuts do not break it. A streak that cannot be finished (no uncut wire of a needed value) is dropped; when no run of `length` values is left at all, the game is lost (`goal_impossible`). |
+| `vip` | The stands of one seat have no wire left to cut. | The seat is random (`seat` fixes it). Game-ending wires on its stands do not count. |
+| `core` | As `vip`. | No cut may empty the stands of the seat while another seat still holds a wire (such moves are not legal; uncut counts are public, so this leaks nothing). A random seat holds two equal wires (any seat if none does). Not playable with game-ending wires. |
+| `minefields` | Every wire of the other values is cut. | `count` (2) random values are mined (`values` fixes them) and public. A mined value cannot be named or solo-cut. A mined wire that is pointed at is removed and costs 2 failures (an `absorb_failure` card may absorb each); the move does nothing else. Mined values do not block a `sequence`. |
+| `collector` | At least two wires cut of `values` (8) different values. | Needs that many values with two copies in play. |
+
+### Turn rules and events
+
+Optional `rules` switches, all off by default and public; they work with any mission. The built-in missions use none. The lab (options `rules`, `on_value_closed`, `on_miss`) and `wire-sim` (`--rules`, `--on-close`, `--on-miss`) switch them on. "A life" is one step of the failure counter (`failure_limit - failures` lives); lives never go above the limit, and `absorb_failure` cards can cancel a lost life.
+
+| Rule | What it does |
+|---|---|
+| `value_die` | Each turn is a 2d6 roll. The value is offered from the captain in seat order (seats without wires are skipped). A seat takes it by cutting that value (guess, solo cut or double detector; no double guess) or passes (`pass`). If nobody takes it, a life is lost. A hit restores **all** lives; a miss costs a life and leaves a public `not X` mark (`not_values`) instead of an info token (a hazard still ends the game). A value with nothing left to cut becomes the next lower one, else the highest; when no number is left, turns are normal. A turn is one roll (`turn_limit` counts rolls). Cannot be combined with `fuse` or the goal `red_hunt`. |
+| `bet` | A guess may be doubled (`bet_guess`): a hit gives a life back, a miss costs one more (2 in total; 3 on a mine). |
+| `fuse` | A round (the turn order passes the first seat again) without any cut costs a life. |
+| `bomb_in_hand` | One seat (first the captain) holds the bomb: it may not guess, declare or use a free guess, only solo-cut or `pass`. The bomb moves to the next seat after every cut. If the bomb would stop everybody, it moves on. |
+
+**Events** draw a random ability from a list each time a trigger happens: `"events": {"on_value_closed": [...], "on_miss": [...]}`. An empty list switches the trigger off; an ability listed twice is twice as likely. `on_value_closed` fires once per value whose last wire is cut, `on_miss` after every missed guess (not after a free one). Nothing is drawn once the game is decided.
+
+| Ability | What it does |
+|---|---|
+| `peek` | The actor secretly sees a random face-down wire of another seat (the table learns which one). |
+| `free_guess` | The actor holds one free guess (`free_guess` move): a free action on a later turn whose miss costs no life. A hazard or mine still counts. |
+| `extra_life` | A life comes back. |
+| `free_token` | The actor holds one free token (`free_token` move): a free action that marks an own face-down wire, from the token pool. |
+| `lose_life` | A life is lost. |
+| `swap_adjacent` | Two random neighbouring face-down, unmarked wires of a stand change places. Everybody sees which, so the sorted order stays known (`modules.order` lists the places of a stand in sorted order). |
+| `swap_stands` | Two random seats swap one stand each. The stands keep their places; `owners` changes, and each former owner still knows the wires of the stand given away. |
+
+The state is in `View.modules` (the roll, the bomb holder, free guesses and tokens, the sorted order). The die and the draws use their own seeded generator in the game state (`WireCoop::chance`), which no view contains.
 
 ### Equipment
 
@@ -163,6 +202,8 @@ Every type needs its own sort position over the whole registry (a clash is a loa
 | `rules.communication` | One announcement per player (default `false`). |
 | `rules.setup_marks` | Every player marks one own wire before the first turn (default `true`). |
 | `rules.helpers` | Every player gets a helper card (default `true`). |
+| `rules.value_die`, `bet`, `fuse`, `bomb_in_hand` | [Turn rules](#turn-rules-and-events), all default `false`. |
+| `rules.events` | `{"on_value_closed": [...], "on_miss": [...]}`: [abilities](#turn-rules-and-events) to draw from (default none). |
 | `rules.mark_value` | `"exact"` (default) or `"adjacent"`: a setup mark may show the wire's value or one below or above (see [Rules](#rules)). The built-in `example-adjacent` mission uses it. |
 
 The wires are shuffled and dealt round-robin over the stands (sizes differ by at most one wire), each stand is sorted, `face_up_start` wires per stand are marked, the captain starts the setup marks, and a seeded random seat takes the first turn after them.
@@ -240,9 +281,10 @@ let mut game = WireCoop::new_game(&config, 4, 1).unwrap();
   - `{"type": "double_guess", "card": 0, "target": place, "own": place, "other": place}`,
   - `{"type": "double_detector", "a": place, "b": place, "own": place}`,
   - `{"type": "announce", "own": place}`,
+  - with [turn rules and events](#turn-rules-and-events): `{"type": "bet_guess", "target": place, "own": place}`, `{"type": "pass"}`, `{"type": "free_guess", "target": place, "own": place}`, `{"type": "free_token", "own": place}`,
   - `{"type": "reveal_parity", "card": 0, "target": place}`, `{"type": "peek", "card": 0, "target": place}`,
   - `{"type": "compare", "card": 0, "a": place, "b": place}`, `{"type": "swap_wires", ...}` (same shape).
-- `Event` (the public log) has one variant per action (`mark`, `guess`, `solo_cut`, `double_guess`, `double_detector`, `announce`, `parity`, `compare`, `peek`, `swap`) and `absorb` for a cancelled failure. `peek` does not show the wire. Guess events carry `no_token` (a miss left the wire face down because the pool of its value is empty).
+- `Event` (the public log) has one variant per action (`mark`, `guess`, `solo_cut`, `double_guess`, `double_detector`, `announce`, `parity`, `compare`, `peek`, `swap`) and `absorb` for a cancelled failure. Turn rules and events add `roll`, `pass`, `no_taker`, `bet` and `free_guess` (both before their `guess`), `free_token`, `fuse`, `ability`, `crossed` and `stand_swap`. `peek` does not show the wire. Guess events carry `no_token` (a miss left the wire face down because the pool of its value is empty).
 - `determinize(view, rng)` draws a full state that reproduces the view exactly and is consistent with sorted stands, cut wires, tokens and the token pool, copy counts, public claims and the facts of equipment (an own wire named in a failed guess has the named type; a parity or order fact holds).
 
 ### Deduction
@@ -257,6 +299,14 @@ let mut game = WireCoop::new_game(&config, 4, 1).unwrap();
 - **Setup mark.** It marks the own wire whose value has the most *unseen* copies (copies in the mission minus the ones it holds itself): those copies are held by its teammates, so the public token lets them guess right at once. Ties go to the middle of the value range, where a known wire narrows the sorted neighbours of a stand the most. Values whose pool is empty cannot be marked, which the legal actions already take care of.
 - It solo-cuts when it can, announces a wire when the mission allows it (a hazard first, else the type the others most likely hold), takes certain guesses, and otherwise estimates the chance of every (target wire, own wire) pair from sampled fills and picks the best, keeping away from wires that might end the game. Among own wires of the same type it names a face-down one (cutting it reveals new information).
 - **Equipment and helpers** are used by a simple value heuristic: when the best guess has a chance below the threshold (`DEFAULT_USE_THRESHOLD` = 0.5, `DeductionAgent::with_threshold`), it takes at most one free action per turn (`peek`, else `reveal_parity`, else `compare`, aimed at the wires it is most likely to hit) or the better of a `double_guess` and the helper's **double detector**, whichever raises the chance. `absorb_failure` works by itself; the bot never uses `swap_wires` (a blind swap has no value estimate).
+
+**Turn rules and events.** The deductions use the `not X` marks and read a row with swapped wires in its public sorted order, so they stay exact. The bot takes the die when a guess is at least 50% likely (any safe chance as the last seat asked), doubles a guess that is almost sure when a life can come back, solo-cuts or passes with the bomb, and uses free tokens and (safe) free guesses at once. Without these rules it is unchanged.
+
+Win rate on `example-basic`, 4 players, 2000 games (69% without rules): `value_die` 91%, `bet` 99.6%, `fuse` 69% (with the default limit a round of four misses already loses), `bomb_in_hand` 70%; one ability on both triggers: `peek` 90%, `free_guess` 92%, `extra_life` 100%, `free_token` 98%, `lose_life` 0%, `swap_adjacent` 68%, `swap_stands` 100% (the bot remembers a given stand perfectly); all seven 74%.
+
+**Goals.** With a goal the bot takes a separate path over the same deductions (without a goal it is unchanged): proven cuts and solo cuts are ranked by how much they serve the goal; unproven guesses weigh that against the chance to hit and the risk of a game-ending or mined wire. In a red hunt it declares proven wires at once and unproven ones only when very likely; in a streak it extends the run, looks at which seats can go on, and (forgiving) waits by cutting values the run does not need; `vip` cuts the seat's wires first and `core` keeps them for later; in minefields it avoids likely mines and announces its own; the collector cuts unpaired values.
+
+Win rate of the deduction bot on `example-basic`, 4 players, 2000 games (69% without a goal): `vip` 68%, `core` 64%, `collector` 99%, `minefields` 33%, `streak_forgiving` 27%, `red_hunt_forgiving` 9%, `red_hunt` 8%, `streak` 2%. The last four are hard for a team that cannot talk; do not read them as a balance verdict for human players.
 
 `RandomAgent` (the engine's uniform random agent) is the baseline and picks any legal action, equipment, marks and helpers included.
 
@@ -276,6 +326,9 @@ cargo run --release -p wire-coop --bin wire-sim -- --compare [--equipment a,b] [
 | `--seed <n>` | Base seed (default 1); game `i` uses a seed derived from it, so results do not depend on threads. |
 | `--agent <deduction\|random>` | Bot on every seat (default `deduction`). |
 | `--equipment <a,b>` | Equipment cards of the team, by id (the built-in or `--equipment-file` ones). |
+| `--goal <id>` | Put a [goal](#goals) preset on the mission(s). With `--compare`, missions that cannot play it are skipped. |
+| `--rules <a,b>` | Switch [turn rules](#turn-rules-and-events) on: `value_die`, `bet`, `fuse`, `bomb_in_hand`. |
+| `--on-close <a,b>`, `--on-miss <a,b>` | [Abilities](#turn-rules-and-events) drawn when a value is closed and after a miss (`all` for every one). |
 | `--compare` | Play **every mission at every player count** from 2 to 5 that it supports and print a table. |
 | `--csv <path>` | Also write the results as CSV (one row per mission and player count; a single run writes one row). |
 | `--missions-file <path>` | Missions from a file instead of the built-in ones. |
@@ -306,7 +359,7 @@ example-basic        5    74.80%   72.85% -  76.65%          3.44       26.2
 ...
 ```
 
-The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`), `games, seed, wins, win_rate, ci95_low, ci95_high, avg_failures, avg_turns` and one `loss_<cause>` column per loss cause (rates are fractions).
+The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`), `games, seed, wins, win_rate, ci95_low, ci95_high, avg_failures, avg_turns` and one `loss_<cause>` column per loss cause (rates are fractions). When a row has a goal, `loss_wrong_declaration`, `loss_goal_impossible` and `goal` follow.
 
 10000 games of the default mission take a few seconds in release mode. The same functions are available as a library (`wire_coop::sim`: `simulate`, `format_table`, `to_csv`, ...) for tests and balancing tools.
 
@@ -319,6 +372,7 @@ The CSV has the columns `mission, players, agent, equipment` (ids joined by `;`)
 - `tests/mission_rules.rs`: `hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`, `face_up_start` and `communication`, on stands.
 - `tests/equipment.rs`: the equipment format and every effect (`reveal_parity`, `compare`, `double_guess` with the choice of two own wires, `absorb_failure`, `swap_wires`, `peek`), free actions, the JSON shape of actions and events, and property tests that the deduction stays sound (the real state is always consistent, the facts hold, determinizations reproduce the view) over random games with all effects, helpers and rules.
 - `tests/marks_unlocks_progress.rs`: mark slots (a token persists after the cut and the owner sees it, `mark_value` `exact` and `adjacent` with the shown value apart from the wire, the deduction and determinization not assuming `mark == wire`), equipment numbers and unlock conditions (data and loader errors, locked cards missing from the legal actions and refused, a locked `absorb_failure` not working, the bot never using a locked card), the progress track (cut counts per value, special wires with positions and cut/revealed state) and the used/unused helper cards.
+- `tests/goals.rs`: the rules of every goal, every goal running in the simulator, and the soundness of the deductions in games with goals.
 - `tests/data.rs`: the built-in files and the loader errors.
 - `tests/cards_data.rs`: mission numbers (1..n, unique, sorted), Polish titles and mission cards, and the helpers file, with their loader errors.
 - `tests/schema.rs`: the JSON Schemas accept and reject what the loaders do.

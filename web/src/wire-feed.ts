@@ -13,7 +13,7 @@
 
 import { h } from './dom';
 import type { WireLogEvent, WireView } from './types';
-import { outcomeText, parityWhat, spotText, wireText, type TextCtx } from './wire';
+import { outcomeText, parityWhat, spotText, wireText, type TextCtx, ABILITY_TEXT } from './wire';
 
 export type FeedTone = 'info' | 'good' | 'bad' | 'save';
 
@@ -91,6 +91,33 @@ export function feedText(ev: WireLogEvent, ctx: TextCtx): { text: string; tone: 
       return info(`${who(ctx, ev.actor)}: zamienia ${place(ctx, ev.a)} z ${place(ctx, ev.b)}`);
     case 'absorb':
       return { text: 'Bezpiecznik uratował drużynę przed porażką!', tone: 'save' };
+    case 'declare':
+      return {
+        text: `${who(ctx, ev.actor)}: czy ${place(ctx, ev.target)} jest niebezpieczny? – ${verdict(ev.hit, ev.no_token)}`,
+        tone: ev.hit ? 'good' : 'bad',
+      };
+    case 'mine':
+      return { text: `${who(ctx, ev.actor)}: ${place(ctx, ev.target)} był zaminowany (${wireText(ev.wire)})!`, tone: 'bad' };
+    case 'roll':
+      return info(`Kości: do przecięcia ${ev.value}`);
+    case 'pass':
+      return info(`${who(ctx, ev.actor)}: pas`);
+    case 'no_taker':
+      return { text: `Nikt nie bierze ${ev.value} – porażka`, tone: 'bad' };
+    case 'bet':
+      return info(`${who(ctx, ev.actor)}: podwaja stawkę`);
+    case 'free_guess':
+      return info(`${who(ctx, ev.actor)}: darmowy strzał`);
+    case 'free_token':
+      return info(`${who(ctx, ev.actor)}: darmowy żeton ${wireText(ev.wire)}`);
+    case 'fuse':
+      return { text: 'Lont: runda bez cięcia – porażka', tone: 'bad' };
+    case 'ability':
+      return info(`Zdarzenie: ${ABILITY_TEXT[ev.ability]}`);
+    case 'crossed':
+      return info(`Zamiana: ${place(ctx, ev.a)} z ${place(ctx, ev.b)}`);
+    case 'stand_swap':
+      return info(`Zamiana stojaków ${ev.a + 1} i ${ev.b + 1}`);
   }
 }
 

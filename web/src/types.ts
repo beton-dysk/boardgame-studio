@@ -284,7 +284,22 @@ export interface Spot {
   slot: number;
 }
 
-export type WireCause = 'failure_limit' | 'hazard' | 'turn_limit' | 'stalemate';
+export type WireAbility =
+  | 'peek'
+  | 'free_guess'
+  | 'extra_life'
+  | 'free_token'
+  | 'lose_life'
+  | 'swap_adjacent'
+  | 'swap_stands';
+
+export type WireCause =
+  | 'failure_limit'
+  | 'hazard'
+  | 'turn_limit'
+  | 'stalemate'
+  | 'wrong_declaration'
+  | 'goal_impossible';
 
 export type WireOutcome = { result: 'won' } | { result: 'lost'; cause: WireCause };
 
@@ -323,6 +338,20 @@ export type WireLogEvent = { n: number } & (
   | { type: 'compare'; actor: number; equipment: string; a: Spot; b: Spot; or_equal: boolean; holds: boolean }
   | { type: 'peek'; actor: number; equipment: string; target: Spot }
   | { type: 'swap'; actor: number; equipment: string; a: Spot; b: Spot }
+  // Mission goals (lab replays only).
+  | { type: 'declare'; actor: number; target: Spot; hit: boolean; no_token: boolean }
+  | { type: 'mine'; actor: number; target: Spot; wire: WireKey }
+  // Turn rules and events (lab replays only). In `stand_swap` a and b are stand numbers.
+  | { type: 'roll'; dice: [number, number]; value: number }
+  | { type: 'pass'; actor: number }
+  | { type: 'no_taker'; value: number }
+  | { type: 'bet'; actor: number }
+  | { type: 'free_guess'; actor: number }
+  | { type: 'free_token'; actor: number; own: Spot; wire: WireKey }
+  | { type: 'fuse' }
+  | { type: 'ability'; actor: number; trigger: 'value_closed' | 'miss'; ability: WireAbility; target: Spot | null }
+  | { type: 'crossed'; a: Spot; b: Spot }
+  | { type: 'stand_swap'; a: number; b: number }
   | { type: 'absorb'; equipment: string }
 );
 

@@ -103,6 +103,7 @@ function spotsOf(ev: WireLogEvent): { point: Spot[]; own: Spot[] } {
   switch (ev.type) {
     case 'mark':
     case 'announce':
+    case 'free_token':
       return { point: [], own: [ev.own] };
     // `own` is null for a miss seen by another seat: nothing to show there.
     case 'guess':
@@ -113,10 +114,15 @@ function spotsOf(ev: WireLogEvent): { point: Spot[]; own: Spot[] } {
       return { point: [ev.a, ev.b], own: present([ev.own]) };
     case 'parity':
     case 'peek':
+    case 'declare':
+    case 'mine':
       return { point: [ev.target], own: [] };
     case 'compare':
     case 'swap':
+    case 'crossed':
       return { point: [ev.a, ev.b], own: [] };
+    case 'ability':
+      return { point: present([ev.target]), own: [] };
     default:
       return { point: [], own: [] };
   }

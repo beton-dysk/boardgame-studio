@@ -2,9 +2,10 @@
 // the results dashboard. Pure logic first (tested), DOM below.
 
 import { h } from './dom';
-import { labApi, LabError, type CompareResponse, type GamesList, type GamesQuery, type LabGame, type LabLimits, type OptionField, type OptionValue, type RunDetail, type RunInfo, type Scenario, type Summary } from './lab-api';
+import { labApi, LabError, type CompareResponse, type GameLog, type GamesList, type GamesQuery, type LabGame, type LabLimits, type OptionField, type OptionValue, type RunDetail, type RunInfo, type Scenario, type Summary } from './lab-api';
 import { compareView, gamesView, historyView } from './lab-history';
 import { loadLog } from './lab-log';
+import { buildReplay, loadReplayInfo, parseReplay, replayScreen, type Frames, type Replay } from './wire-replay';
 import { histChart, lossShares, meanChart, num, pct, rateChart } from './lab-charts';
 
 // ---- Pure logic ----
@@ -102,6 +103,9 @@ const st = {
   query: {} as GamesQuery,
   compare: null as CompareResponse | null,
   logEl: null as HTMLElement | null,
+  /** The replay screen; while set it takes the whole page. */
+  replayEl: null as HTMLElement | null,
+  load: { run: '', seed: '', error: '' },
   redraw: () => {},
 };
 
@@ -201,15 +205,58 @@ function openRun(info: RunInfo): void {
   poll(info.id);
 }
 
+function showReplay(replay: Replay): void {
+  st.load.error = '';
+  st.replayEl = replayScreen(replay, () => ((st.replayEl = null), st.redraw()));
+  st.redraw();
+  window.scrollTo(0, 0);
+}
+
+function profileLabels(gameId: string | undefined): (id: string) => string {
+  const g = st.games?.games.find((x) => x.game === gameId);
+  return (id) => g?.profiles.find((p) => p.id === id)?.label ?? id;
+}
+
+async function openReplay(log: GameLog, label: (id: string) => string): Promise<void> {
+  const frames = log.record.frames as Frames;
+  showReplay(buildReplay(log, label, await loadReplayInfo(frames.setup.mission)));
+}
+
 async function openLog(seed: string): Promise<void> {
-  const g = currentGame();
-  const label = (id: string) => g?.profiles.find((p) => p.id === id)?.label ?? id;
+  const label = profileLabels(st.run?.scenario.game);
   try {
-    st.logEl = await loadLog(st.run!.id, seed, label, () => ((st.logEl = null), st.redraw()));
+    st.logEl = await loadLog(st.run!.id, seed, label, () => ((st.logEl = null), st.redraw()), (log) => void openReplay(log, label));
   } catch (e) {
     st.error = errorText(e);
   }
   st.redraw();
+}
+
+/** Opens the replay of the game given by the pasted run id and seed. */
+async function loadByIds(): Promise<void> {
+  const run = st.load.run.trim();
+  const seed = st.load.seed.trim();
+  if (!run || !/^\d+$/.test(seed)) {
+    st.load.error = 'Podaj id runu i ziarno gry (liczbę).';
+    return st.redraw();
+  }
+  try {
+    const log = await labApi.log(run, seed);
+    if (!log.record.frames) st.load.error = 'Odtwarzanie na stole działa tylko dla gry w kable.';
+    else return await openReplay(log, profileLabels((await labApi.run(run)).scenario.game));
+  } catch (e) {
+    st.load.error = errorText(e);
+  }
+  st.redraw();
+}
+
+async function loadFile(file: File): Promise<void> {
+  try {
+    showReplay(parseReplay(await file.text()));
+  } catch (e) {
+    st.load.error = e instanceof Error ? e.message : 'Nie można wczytać pliku.';
+    st.redraw();
+  }
 }
 
 async function runCompare(a: RunInfo, b: RunInfo): Promise<void> {
@@ -403,8 +450,31 @@ function dashboard(r: RunDetail, game: LabGame | undefined): HTMLElement | null 
   return h('div.lab-dash', out);
 }
 
+function replayLoadView(): HTMLElement {
+  const field = (key: 'run' | 'seed', label: string) =>
+    h('label.lab-field', h('span', label), h('input', {
+      type: 'text', value: st.load[key], autocomplete: 'off', inputmode: key === 'seed' ? 'numeric' : 'text',
+      oninput: (e: Event) => (st.load[key] = (e.target as HTMLInputElement).value),
+    }));
+  return h(
+    'section.card-box.lab-load',
+    h('h2', 'Obejrzyj grę'),
+    h('form', { onsubmit: (e: Event) => (e.preventDefault(), void loadByIds()) },
+      field('run', 'Id runu'), field('seed', 'Ziarno gry'), h('button', { type: 'submit' }, 'Odtwórz')),
+    h('label.lab-field', h('span', 'albo wczytaj zapisaną powtórkę (JSON)'), h('input', {
+      type: 'file', accept: '.json,application/json',
+      onchange: (e: Event) => {
+        const file = (e.target as HTMLInputElement).files?.[0];
+        if (file) void loadFile(file);
+      },
+    })),
+    st.load.error ? h('p.lab-err', st.load.error) : null,
+  );
+}
+
 function view(): HTMLElement {
   const head = h('header.top', h('a.brand', { href: '/', onclick: (e: Event) => (e.preventDefault(), history.pushState(null, '', '/'), window.dispatchEvent(new PopStateEvent('popstate'))) }, 'Planszówki'), h('div.title', 'Laboratorium'));
+  if (st.replayEl) return h('div.page.lab-page.lab-replaying', head, st.replayEl);
   let body: HTMLElement;
   if (st.loadError) body = h('p.lab-err', st.loadError);
   else if (st.authed === null) body = h('p', 'Ładowanie…');
@@ -419,6 +489,7 @@ function view(): HTMLElement {
         onQuery: (q) => ((st.query = q), void loadList()),
         onOpen: (g) => void openLog(g.seed),
       }) : null),
+      replayLoadView(),
       historyView(st.runs, st.run, { onOpen: openRun, onDelete: (r) => void removeRun(r), onCompare: (a, b) => void runCompare(a, b) }));
   }
   return h('div.page.lab-page', head, h('main.lab', body));
