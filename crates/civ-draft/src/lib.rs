@@ -9,9 +9,11 @@
 pub mod bot;
 pub mod data;
 pub mod game;
+pub mod lab;
 pub mod score;
 pub mod trade;
 
-pub use bot::HeuristicAgent;
+pub use bot::{HeuristicAgent, Personality, Preset};
+pub use lab::CivDraftLab;
 pub use game::{Action, CivDraft, CivError, Config, Payment, Phase, PlayerState, SidePolicy, View};
 pub use score::ScoreBreakdown;

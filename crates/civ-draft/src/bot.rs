@@ -16,21 +16,198 @@ use crate::data::{card, res, Effect, NUM_RESOURCES};
 use crate::game::{Action, CivDraft, Payment, View, DISCARD_COINS, MILITARY_VICTORY};
 use crate::score;
 use crate::trade::production;
-use engine::{Agent, Game, PlayerId, Rng};
+use engine::{Agent, Game, PlayerId, RandomAgent, Rng};
+use serde::{Deserialize, Serialize};
 
 /// Total number of draft turns in a game (3 ages of 6 turns).
 const GAME_TURNS: f64 = 18.0;
+
+/// Weights of the heuristic evaluation: a playing style.
+///
+/// Every field is a multiplier of one term of [`evaluate_with`]. `1.0`
+/// keeps the term as tuned in the default bot, so [`Personality::default`]
+/// reproduces the original bot exactly (multiplying by `1.0` is exact in
+/// floating point); `0.0` ignores the term, larger values chase it harder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Personality {
+    /// Projected military result against both neighbours.
+    pub military: f64,
+    /// Science symbols (the quadratic science score rewards collecting).
+    pub science: f64,
+    /// Coins kept as a reserve for later trading.
+    pub coins: f64,
+    /// Production of missing resources.
+    pub production: f64,
+    /// Open chains that make later cards free.
+    pub chains: f64,
+    /// Wonder powers: free build once per age, the seventh card, building
+    /// from the discard pile.
+    pub wonders: f64,
+    /// Guild points (on top of their face value in the score).
+    pub guilds: f64,
+    /// Trade discounts on neighbours' resources.
+    pub trade: f64,
+    /// Exponent applied to the share of the game still to be played. Above
+    /// `1.0` investments for later (production, coins, science potential)
+    /// fade faster, so the bot plays for points now; below `1.0` it keeps
+    /// investing late.
+    pub future_discount: f64,
+}
+
+impl Default for Personality {
+    fn default() -> Self {
+        Personality {
+            military: 1.0,
+            science: 1.0,
+            coins: 1.0,
+            production: 1.0,
+            chains: 1.0,
+            wonders: 1.0,
+            guilds: 1.0,
+            trade: 1.0,
+            future_discount: 1.0,
+        }
+    }
+}
+
+/// A named playing style that can be assigned to a seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    Balanced,
+    Warrior,
+    Scientist,
+    Merchant,
+    Builder,
+    /// Uniformly random legal actions ([`RandomAgent`]).
+    Random,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 6] = [
+        Preset::Balanced,
+        Preset::Warrior,
+        Preset::Scientist,
+        Preset::Merchant,
+        Preset::Builder,
+        Preset::Random,
+    ];
+
+    /// Stable English id.
+    pub fn id(self) -> &'static str {
+        match self {
+            Preset::Balanced => "balanced",
+            Preset::Warrior => "warrior",
+            Preset::Scientist => "scientist",
+            Preset::Merchant => "merchant",
+            Preset::Builder => "builder",
+            Preset::Random => "random",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    /// Polish label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Balanced => "Zrównoważony",
+            Preset::Warrior => "Wojownik",
+            Preset::Scientist => "Naukowiec",
+            Preset::Merchant => "Kupiec",
+            Preset::Builder => "Budowniczy",
+            Preset::Random => "Losowy",
+        }
+    }
+
+    /// Polish plain-language description.
+    pub fn description(self) -> &'static str {
+        match self {
+            Preset::Balanced => {
+                "Domyślny bot: waży wszystkie źródła punktów tak, jak go dostrojono."
+            }
+            Preset::Warrior => {
+                "Stawia na tarcze i wojny z sąsiadami, a naukę i handel traktuje po macoszemu."
+            }
+            Preset::Scientist => {
+                "Zbiera symbole nauki i łańcuchy budowli, żeby domknąć komplety."
+            }
+            Preset::Merchant => {
+                "Gromadzi monety, kupuje surowce od sąsiadów po zniżkach i buduje gildie."
+            }
+            Preset::Builder => {
+                "Rozbudowuje cuda świata i produkcję surowców, buduje łańcuchami i myśli o dalszej przyszłości."
+            }
+            Preset::Random => "Wybiera losowo jedno z dozwolonych posunięć.",
+        }
+    }
+
+    /// The weights of the preset, `None` for [`Preset::Random`].
+    pub fn personality(self) -> Option<Personality> {
+        let d = Personality::default();
+        match self {
+            Preset::Balanced => Some(d),
+            Preset::Warrior => Some(Personality {
+                military: 2.2,
+                science: 0.6,
+                coins: 0.7,
+                trade: 0.7,
+                ..d
+            }),
+            Preset::Scientist => Some(Personality {
+                science: 2.5,
+                chains: 1.6,
+                military: 0.5,
+                ..d
+            }),
+            Preset::Merchant => Some(Personality {
+                coins: 2.5,
+                trade: 2.0,
+                guilds: 2.0,
+                military: 0.7,
+                production: 0.8,
+                ..d
+            }),
+            Preset::Builder => Some(Personality {
+                wonders: 2.5,
+                production: 1.5,
+                chains: 1.5,
+                future_discount: 0.7,
+                military: 0.7,
+                ..d
+            }),
+            Preset::Random => None,
+        }
+    }
+
+    /// An agent playing this style.
+    pub fn agent(self, seed: u64) -> Box<dyn Agent<CivDraft>> {
+        match self.personality() {
+            Some(p) => Box::new(HeuristicAgent::with_personality(seed, p)),
+            None => Box::new(RandomAgent::new(seed)),
+        }
+    }
+}
 
 /// Greedy one-ply heuristic agent for civ-draft.
 #[derive(Clone, Debug)]
 pub struct HeuristicAgent {
     rng: Rng,
+    personality: Personality,
 }
 
 impl HeuristicAgent {
+    /// The balanced default bot.
     pub fn new(seed: u64) -> Self {
+        Self::with_personality(seed, Personality::default())
+    }
+
+    pub fn with_personality(seed: u64, personality: Personality) -> Self {
         HeuristicAgent {
             rng: Rng::seed_from_u64(seed),
+            personality,
         }
     }
 }
@@ -44,8 +221,8 @@ impl Agent<CivDraft> for HeuristicAgent {
         let mut best_value = f64::NEG_INFINITY;
         for &action in legal {
             let mut s = base.clone();
-            let bonus = apply_own(&mut s, p, action);
-            let value = evaluate(&s, p) + bonus;
+            let bonus = apply_own(&mut s, p, action, &self.personality);
+            let value = evaluate_with(&s, p, &self.personality) + bonus;
             if value > best_value {
                 best_value = value;
                 best = action;
@@ -57,7 +234,7 @@ impl Agent<CivDraft> for HeuristicAgent {
 
 /// Applies `action` to player `p` only (the other players are left as they
 /// are). Returns a one-off bonus for effects the static evaluation misses.
-fn apply_own(s: &mut CivDraft, p: PlayerId, action: Action) -> f64 {
+fn apply_own(s: &mut CivDraft, p: PlayerId, action: Action, w: &Personality) -> f64 {
     let take = |s: &mut CivDraft, c| {
         let hand = &mut s.players[p].hand;
         if let Some(i) = hand.iter().position(|&h| h == c) {
@@ -94,7 +271,7 @@ fn apply_own(s: &mut CivDraft, p: PlayerId, action: Action) -> f64 {
             s.players[p].coins += coins;
             // Building from the discard pile is worth about one good card.
             if stage.effects.contains(&Effect::BuildFromDiscard) && !s.discard.is_empty() {
-                3.0
+                3.0 * w.wonders
             } else {
                 0.0
             }
@@ -114,10 +291,17 @@ fn apply_own(s: &mut CivDraft, p: PlayerId, action: Action) -> f64 {
 }
 
 /// Share of the game still to be played after the current turn, `1.0` at
-/// the start and `0.0` on the last turn.
-fn future(s: &CivDraft) -> f64 {
+/// the start and `0.0` on the last turn, shaped by the personality's
+/// `future_discount` exponent.
+fn future(s: &CivDraft, w: &Personality) -> f64 {
     let played = (s.age as f64 - 1.0) * 6.0 + s.turn.min(6) as f64;
-    ((GAME_TURNS - played) / (GAME_TURNS - 1.0)).clamp(0.0, 1.0)
+    let f = ((GAME_TURNS - played) / (GAME_TURNS - 1.0)).clamp(0.0, 1.0);
+    // `powf(1.0)` is skipped so the default stays bit for bit the same.
+    if w.future_discount == 1.0 {
+        f
+    } else {
+        f.powf(w.future_discount)
+    }
 }
 
 /// Value of the production of `p`: one unit of a missing resource is worth
@@ -178,36 +362,44 @@ fn military_projection(s: &CivDraft, p: PlayerId) -> f64 {
     total
 }
 
-/// Heuristic value of the position for player `p`.
+/// Heuristic value of the position for player `p` with the default
+/// personality.
 pub fn evaluate(s: &CivDraft, p: PlayerId) -> f64 {
-    let f = future(s);
+    evaluate_with(s, p, &Personality::default())
+}
+
+/// Heuristic value of the position for player `p` under personality `w`.
+pub fn evaluate_with(s: &CivDraft, p: PlayerId, w: &Personality) -> f64 {
+    let f = future(s, w);
     let sc = score::best_score(s, p);
     let ps = &s.players[p];
     // Points now, with a smooth treasury instead of the rounded one.
     let mut v = (sc.total - sc.treasury) as f64 + ps.coins.max(0) as f64 / 3.0;
     // Coins also pay for trading later.
-    v += ps.coins.clamp(0, 8) as f64 * 0.3 * f;
-    v += production_value(s, p) * 1.2 * f;
-    v += military_projection(s, p);
+    v += ps.coins.clamp(0, 8) as f64 * 0.3 * f * w.coins;
+    v += production_value(s, p) * 1.2 * f * w.production;
+    v += military_projection(s, p) * w.military;
+    // Guild points count at face value in `sc.total`; weight the surplus.
+    v += (w.guilds - 1.0) * sc.guilds as f64;
     let mut symbols = 0.0;
     for e in s.effects(p) {
         match e {
             Effect::Science { .. } | Effect::ScienceChoice => symbols += 1.0,
             Effect::TradeDiscount { resources, sides } => {
-                v += 0.6 * (resources.len() * sides.len()) as f64 * f;
+                v += 0.6 * (resources.len() * sides.len()) as f64 * f * w.trade;
             }
-            Effect::FreeBuildOncePerAge => v += 4.0 * f,
-            Effect::PlaySeventhCard => v += 2.5 * f,
+            Effect::FreeBuildOncePerAge => v += 4.0 * f * w.wonders,
+            Effect::PlaySeventhCard => v += 2.5 * f * w.wonders,
             _ => {}
         }
     }
     // Science points grow with the square of the symbols: reward collecting.
-    v += symbols * 1.5 * f;
+    v += symbols * 1.5 * f * w.science;
     // Open chains make later cards free.
     for &c in &ps.built {
         for &t in &card(c).chain_to {
             if card(t).age > s.age && !s.owns_structure(p, t) {
-                v += 1.0;
+                v += w.chains;
             }
         }
     }
