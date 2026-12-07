@@ -8,6 +8,7 @@
 //! adapters of [`games`]. See `docs/protocol.md`.
 
 pub mod games;
+pub mod lab;
 pub mod protocol;
 pub mod room;
 mod ws;
@@ -50,6 +51,8 @@ pub struct Settings {
     /// Pause before each bot move in games with step-by-step bots
     /// (`wire-coop`), so humans can follow. Zero plays them at once.
     pub bot_delay: Duration,
+    /// Simulation lab (`/api/lab`). `None` disables it: every lab path is 404.
+    pub lab: Option<lab::LabSettings>,
 }
 
 impl Default for Settings {
@@ -59,6 +62,7 @@ impl Default for Settings {
             max_rooms: 500,
             static_dir: None,
             bot_delay: Duration::from_millis(1200),
+            lab: None,
         }
     }
 }
@@ -67,6 +71,7 @@ struct Inner {
     settings: Settings,
     rooms: Mutex<HashMap<String, Arc<Mutex<Room>>>>,
     next_conn: AtomicU64,
+    lab: Option<lab::Lab>,
 }
 
 /// Shared server state.
@@ -75,7 +80,15 @@ pub struct AppState(Arc<Inner>);
 
 impl AppState {
     pub fn new(settings: Settings) -> Self {
+        let lab = settings.lab.clone().and_then(|l| match lab::Lab::new(l) {
+            Ok(lab) => Some(lab),
+            Err(e) => {
+                eprintln!("lab disabled: {e}");
+                None
+            }
+        });
         AppState(Arc::new(Inner {
+            lab,
             settings,
             rooms: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
@@ -84,6 +97,11 @@ impl AppState {
 
     pub fn settings(&self) -> &Settings {
         &self.0.settings
+    }
+
+    /// The simulation lab, if enabled.
+    pub fn lab(&self) -> Option<&lab::Lab> {
+        self.0.lab.as_ref()
     }
 
     fn next_conn_id(&self) -> u64 {
@@ -218,6 +236,7 @@ pub fn router(state: AppState) -> Router {
         .route("/rooms/{code}", get(room_info))
         .route("/ws", get(ws_upgrade))
         .fallback(api_not_found);
+    let api = api.nest("/lab", lab::router(&state));
     let mut app = Router::new().nest("/api", api);
     if let Some(dir) = &state.settings().static_dir {
         let index = dir.join("index.html");

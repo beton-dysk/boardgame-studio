@@ -533,6 +533,7 @@ dependencies = [
  "engine",
  "futures-util",
  "http-body-util",
+ "lab",
  "rand",
  "serde",
  "serde_json",
