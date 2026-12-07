@@ -9,7 +9,13 @@ services:
       - .env
     environment:
       - PORT=8080
-    mem_limit: 128m
+      # The lab is on only when STUDIO_PASSWORD is set (GitHub Secret; previews: PREVIEW_STUDIO_PASSWORD).
+      - LAB_PASSWORD=${STUDIO_PASSWORD:-}
+      - LAB_DATA_DIR=/share/Container/stacks/ops/${APP_NAME}/lab
+    mem_limit: 512m
+    volumes:
+      # Host-path same-path bind. The directory must exist, owned 1000:100 (see CLAUDE.md).
+      - /share/Container/stacks/ops/${APP_NAME}/lab:/share/Container/stacks/ops/${APP_NAME}/lab
     networks:
       - infra_network
     labels:
