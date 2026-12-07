@@ -27,6 +27,11 @@ export interface FrameStatus {
   uses_left: number[];
   helper_used: boolean[];
   outcome: WireOutcome | null;
+  /** The roll on offer (`value_die`) and the seat with the bomb (`bomb_in_hand`). */
+  die?: { dice: [number, number]; value: number };
+  bomb?: number;
+  /** The seat of each stand, once stands have changed hands. */
+  owners?: number[];
 }
 
 export type FrameEvent = { type: string } & Record<string, unknown>;
@@ -120,6 +125,23 @@ export function stateAt(frames: Frames, k: number): ReplayState {
     for (const c of step.changes) stands[c.stand][c.slot] = { wire: c.wire, state: c.state, mark: c.mark };
     for (const ev of step.events) {
       const actor = ev.actor as number;
+      const owners = status.owners ?? frames.setup.owners;
+      if (ev.type === 'ability' && ev.target) peeked[actor]?.add(`${(ev.target as Spot).stand}:${(ev.target as Spot).slot}`);
+      if (ev.type === 'crossed') {
+        // What was peeked moves with the wire.
+        const [x, y] = [ev.a as Spot, ev.b as Spot].map((p) => `${p.stand}:${p.slot}`);
+        for (const set of peeked) {
+          const [hadX, hadY] = [set.delete(x), set.delete(y)];
+          if (hadX) set.add(y);
+          if (hadY) set.add(x);
+        }
+      }
+      if (ev.type === 'stand_swap') {
+        // Whoever gave a stand away remembers its wires.
+        for (const s of [ev.a as number, ev.b as number]) {
+          stands[s].forEach((_, slot) => peeked[owners[s]]?.add(`${s}:${slot}`));
+        }
+      }
       if (ev.type === 'announce') announced[actor] = true;
       if (ev.type === 'mark') marked[actor] = true;
       if (ev.type === 'peek') peeked[actor]?.add(`${(ev.target as Spot).stand}:${(ev.target as Spot).slot}`);
@@ -142,6 +164,7 @@ export function replayView(replay: Replay, k: number, showAll: boolean, seat = 0
   const { setup } = frames;
   const st = stateAt(frames, k);
   const key = (id: number) => setup.wires[id].key;
+  const owners = st.status.owners ?? setup.owners;
   const helpers = setup.helpers.length
     ? setup.helper_of.map((h_, s) => {
         const id = setup.helpers[h_];
@@ -185,18 +208,18 @@ export function replayView(replay: Replay, k: number, showAll: boolean, seat = 0
     marking: st.status.marking,
     marked: st.marked,
     tokens_left: {},
-    owners: setup.owners,
+    owners,
     stands: st.stands.map((row, stand) =>
       row.map((s, slot): WireSlot => {
         const visible =
           showAll ||
-          setup.owners[stand] === seat ||
+          owners[stand] === seat ||
           s.state === 'cut' ||
           (s.state === 'marked' && (s.mark?.exact ?? true)) ||
           st.peeked[seat].has(`${stand}:${slot}`);
         return {
           // The table draws another seat's marked wire face down; showing all turns it up.
-          state: showAll && s.state === 'marked' && setup.owners[stand] !== seat ? 'hidden' : s.state,
+          state: showAll && s.state === 'marked' && owners[stand] !== seat ? 'hidden' : s.state,
           wire: visible ? key(s.wire) : null,
           mark: s.mark ? { wire: key(s.mark.value), exact: s.mark.exact } : null,
         };
@@ -342,6 +365,12 @@ export function replayScreen(replay: Replay, onClose: () => void): HTMLElement {
   const tableBox = h('div.lab-replay-table');
   const list = h('ol.lab-replay-log', lines.map((line, i) => h('li', { onclick: () => (stop(), go(i + 1)) }, line)));
 
+  // The die and the bomb after `k` steps, when the game has them.
+  const moduleText = (k: number): string => {
+    const s: FrameStatus = k === 0 ? replay.frames.initial : replay.frames.steps[k - 1];
+    return `${s.die ? ` · kości: ${s.die.value}` : ''}${s.bomb === undefined ? '' : ` · bomba: ${seatName(s.bomb)}`}`;
+  };
+
   const draw = () => {
     const view = replayView(replay, k, showAll);
     const ctx: WireTableCtx = {
@@ -367,7 +396,7 @@ export function replayScreen(replay: Replay, onClose: () => void): HTMLElement {
     const o = view.outcome;
     status.textContent = o
       ? `${outcomeText(o).title} ${outcomeText(o).detail}`
-      : `Porażki: ${view.failures}/${view.failure_limit} · ${k === 0 ? 'początek gry' : `kolej: ${seatName(view.active ?? 0)}`}`;
+      : `Porażki: ${view.failures}/${view.failure_limit} · ${k === 0 ? 'początek gry' : `kolej: ${seatName(view.active ?? 0)}`}${moduleText(k)}`;
     [...list.children].forEach((li, i) => li.classList.toggle('current', i === k - 1));
     // Keep the current line visible without scrolling the page.
     const current = list.children[Math.max(0, k - 1)] as HTMLElement | undefined;

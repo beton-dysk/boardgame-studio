@@ -11,7 +11,7 @@ use engine::Game;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use wire_coop::data::{EquipmentSet, GoalDef, HelperSet, MissionSet, Registry};
+use wire_coop::data::{Ability, EquipmentSet, GoalDef, HelperSet, MissionSet, Registry, RulesDef};
 use wire_coop::sim::{
     compare_players, format_table, game_seed, run_game, summarize, to_csv, AgentKind, GameRecord,
     Summary,
@@ -28,6 +28,10 @@ usage: wire-sim [options]
   --equipment <a,b>       equipment cards of the team, by id (see --list)
   --goal <id>             set the goal of the mission(s): red_hunt, red_hunt_forgiving, streak,
                           streak_forgiving, vip, core, minefields, collector (default: as written)
+  --rules <a,b>           switch turn rules on: value_die, bet, fuse, bomb_in_hand
+  --on-close <a,b>        abilities drawn when a value is closed: peek, free_guess, extra_life,
+                          free_token, lose_life, swap_adjacent, swap_stands, or all
+  --on-miss <a,b>         abilities drawn after a miss (same names)
   --compare               play every mission at every player count (2-5 within its range)
                           and print a table
   --csv <path>            also write the results as CSV (one row per mission and player count)
@@ -48,6 +52,9 @@ struct Args {
     agent: AgentKind,
     equipment: Vec<String>,
     goal: Option<GoalDef>,
+    rules: Vec<String>,
+    on_close: Vec<Ability>,
+    on_miss: Vec<Ability>,
     compare: bool,
     csv: Option<String>,
     missions_file: Option<String>,
@@ -68,6 +75,9 @@ fn parse_args() -> Result<Option<Args>, String> {
         agent: AgentKind::Deduction,
         equipment: Vec::new(),
         goal: None,
+        rules: Vec::new(),
+        on_close: Vec::new(),
+        on_miss: Vec::new(),
         compare: false,
         csv: None,
         missions_file: None,
@@ -106,6 +116,16 @@ fn parse_args() -> Result<Option<Args>, String> {
                     _ => Some(GoalDef::preset(&id).ok_or_else(|| format!("unknown goal `{id}`"))?),
                 };
             }
+            "--rules" => {
+                for id in value("--rules")?.split(',').map(str::trim) {
+                    if !RulesDef::TURN_RULES.contains(&id) {
+                        return Err(format!("unknown rule `{id}`"));
+                    }
+                    args.rules.push(id.to_string());
+                }
+            }
+            "--on-close" => args.on_close = abilities(&value("--on-close")?)?,
+            "--on-miss" => args.on_miss = abilities(&value("--on-miss")?)?,
             "--compare" => args.compare = true,
             "--csv" => args.csv = Some(value("--csv")?),
             "--missions-file" => args.missions_file = Some(value("--missions-file")?),
@@ -120,6 +140,35 @@ fn parse_args() -> Result<Option<Args>, String> {
         }
     }
     Ok(Some(args))
+}
+
+fn abilities(list: &str) -> Result<Vec<Ability>, String> {
+    if list == "all" {
+        return Ok(Ability::ALL.to_vec());
+    }
+    list.split(',')
+        .map(str::trim)
+        .map(|id| Ability::from_id(id).ok_or_else(|| format!("unknown ability `{id}`")))
+        .collect()
+}
+
+/// Puts the goal, turn rules and events of the command line on a mission.
+/// Returns whether anything changed.
+fn override_rules(rules: &mut RulesDef, args: &Args) -> bool {
+    let before = rules.clone();
+    if let Some(goal) = &args.goal {
+        rules.goal = Some(goal.clone());
+    }
+    for id in &args.rules {
+        rules.enable(id);
+    }
+    if !args.on_close.is_empty() {
+        rules.events.on_value_closed = args.on_close.clone();
+    }
+    if !args.on_miss.is_empty() {
+        rules.events.on_miss = args.on_miss.clone();
+    }
+    *rules != before
 }
 
 fn read(path: &str) -> Result<String, String> {
@@ -256,8 +305,7 @@ fn run(args: Args) -> Result<(), String> {
                     equipment: equipment.clone(),
                     helpers: helpers.clone(),
                 };
-                if let Some(goal) = &args.goal {
-                    config.mission.rules.goal = Some(goal.clone());
+                if override_rules(&mut config.mission.rules, &args) {
                     // Not every goal fits every mission.
                     if let Err(e) = WireCoop::new_game(&config, players, args.seed) {
                         eprintln!("skipped {} with {players} players: {e}", config.mission.id);
@@ -279,9 +327,7 @@ fn run(args: Args) -> Result<(), String> {
             .get(id)
             .ok_or_else(|| format!("unknown mission `{id}` (see --list)"))?
             .clone();
-        if let Some(goal) = &args.goal {
-            mission.rules.goal = Some(goal.clone());
-        }
+        override_rules(&mut mission.rules, &args);
         let config = Config {
             registry,
             mission,
@@ -341,6 +387,9 @@ fn print_summary(summary: &Summary) {
     );
     if let Some(goal) = &summary.goal {
         println!("goal          {goal}");
+    }
+    if !summary.rules.is_empty() {
+        println!("rules         {}", summary.rules.join(", "));
     }
     if !summary.equipment.is_empty() {
         println!("equipment     {}", summary.equipment.join(", "));

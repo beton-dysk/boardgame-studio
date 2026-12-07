@@ -15,6 +15,13 @@
     { "type": "array", "items": { "$ref": "#/$defs/mission" } }
   ],
   "$defs": {
+    "abilities": {
+      "description": "Abilities to draw from; one listed twice is drawn twice as often. Empty: the trigger is off.",
+      "type": "array",
+      "items": {
+        "enum": ["peek", "free_guess", "extra_life", "free_token", "lose_life", "swap_adjacent", "swap_stands"]
+      }
+    },
     "goal": {
       "description": "Optional goal that replaces the default win condition (every wire that must be cut is cut). Missing: no goal.",
       "oneOf": [
@@ -212,7 +219,36 @@
               "enum": ["exact", "adjacent"],
               "default": "exact"
             },
-            "goal": { "$ref": "#/$defs/goal" }
+            "goal": { "$ref": "#/$defs/goal" },
+            "value_die": {
+              "description": "Turns are driven by a 2d6 roll: from the captain each player may take it and cut that value, or pass. Nobody takes it: a life is lost. A hit restores all lives; a miss costs a life and leaves a public `not X` mark. Not with `fuse` or the goal `red_hunt`.",
+              "type": "boolean",
+              "default": false
+            },
+            "bet": {
+              "description": "Before a guess the player may double: a hit gives a life back, a miss costs two.",
+              "type": "boolean",
+              "default": false
+            },
+            "fuse": {
+              "description": "A round without any cut costs a life.",
+              "type": "boolean",
+              "default": false
+            },
+            "bomb_in_hand": {
+              "description": "A token holder (first the captain) may not guess; the token moves one seat on after every cut.",
+              "type": "boolean",
+              "default": false
+            },
+            "events": {
+              "description": "Random abilities drawn when a value is closed or a guess misses.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "on_value_closed": { "$ref": "#/$defs/abilities" },
+                "on_miss": { "$ref": "#/$defs/abilities" }
+              }
+            }
           }
         }
       }

@@ -94,17 +94,26 @@
 //! [`Action::Declare`]), a streak of consecutive values, emptying the stands
 //! of one seat (`vip`, `core`), avoiding mined values, or collecting pairs.
 //! Everything about the goal is public.
+//!
+//! # Turn rules and events
+//!
+//! A mission may also change how turns work (`rules.value_die`, `bet`, `fuse`,
+//! `bomb_in_hand`) and draw random abilities (`rules.events`). All are off by
+//! default; see [`modules`] and the README.
 
 use crate::data::{
-    add_hazards, resolve_sequence, resolve_wires, DataError, Effect, Equipment, GoalDef, Helper,
-    HelperEffect, HelperSet, MarkValue, Mission, MissionSet, Registry, Toggles, Unlock, WireType,
-    DEFAULT_MISSION,
+    add_hazards, resolve_sequence, resolve_wires, Ability, DataError, Effect, Equipment, EventsDef,
+    GoalDef, Helper, HelperEffect, HelperSet, MarkValue, Mission, MissionSet, Registry, Toggles,
+    Unlock, WireType, DEFAULT_MISSION,
 };
 use crate::knowledge::{Knowledge, SlotKnowledge};
 use engine::{Game, PlayerId, Rng};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
+
+pub mod modules;
+pub use modules::{DieRoll, ModuleState, Trigger};
 
 /// Index into the table of wire types of the mission (sorted by position).
 pub type WireId = usize;
@@ -157,17 +166,28 @@ pub struct Slot {
     /// The token in the mark slot in front of this wire, if any.
     #[serde(default)]
     pub mark: Option<Mark>,
+    /// `value_die`: public `not X` marks, bit `X` per value the wire is known
+    /// not to have. It moves with the wire.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_values: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One wire of a stand as a player sees it. `wire` is absent for the
 /// face-down wires of the other players (except the ones the player peeked
 /// at) and for wires whose token may not show the true type. `mark` is
-/// public: every seat sees every token, on cut wires and on its own wires too.
+/// public: every seat sees every token, on cut wires and on its own wires too,
+/// and so are the `not X` marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotView {
     pub state: SlotState,
     pub wire: Option<WireId>,
     pub mark: Option<Mark>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_values: u64,
 }
 
 /// A place on the stands: a stand and the index into its sorted row.
@@ -205,6 +225,33 @@ pub struct Rules {
     /// The goal of the game, if the mission has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
+    /// A 2d6 roll picks the value of every turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub value_die: bool,
+    /// Guesses may be doubled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bet: bool,
+    /// A round without a cut costs a life.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fuse: bool,
+    /// The holder of the bomb token may not guess.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bomb_in_hand: bool,
+    /// The abilities that closed values and misses draw.
+    #[serde(default, skip_serializing_if = "EventsDef::is_empty")]
+    pub events: EventsDef,
+}
+
+impl Rules {
+    /// Whether any turn rule or event list is on.
+    pub fn has_modules(&self) -> bool {
+        self.value_die || self.bet || self.fuse || self.bomb_in_hand || !self.events.is_empty()
+    }
+
+    /// Whether the game draws random numbers after the deal.
+    pub fn uses_chance(&self) -> bool {
+        self.value_die || !self.events.is_empty()
+    }
 }
 
 /// The goal of a game after setup: [`GoalDef`] with the random choices made.
@@ -269,9 +316,9 @@ pub enum Outcome {
     Lost { cause: LossCause },
 }
 
-/// One player's move. `Mark` belongs to the setup, `Guess` to `DoubleDetector`
-/// and `Declare` are main actions (they end the turn), the others are free
-/// actions. `card` indexes
+/// One player's move. `Mark` belongs to the setup, `Guess` to `DoubleDetector`,
+/// `Declare`, `BetGuess` and `Pass` are main actions (they end the turn), the
+/// others are free actions. `card` indexes
 /// the equipment of the game. `own` always names one of the actor's own uncut
 /// wires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +364,15 @@ pub enum Action {
     /// Goal `red_hunt`, main action: declare that the wire `target` of
     /// another seat ends the game.
     Declare { target: SlotRef },
+    /// Rule `bet`, main action: a guess with doubled stakes.
+    BetGuess { target: SlotRef, own: SlotRef },
+    /// Main action: refuse the die (`value_die`), or skip the turn as the
+    /// holder of the bomb (`bomb_in_hand`).
+    Pass,
+    /// Ability `free_guess`: a guess whose miss costs nothing.
+    FreeGuess { target: SlotRef, own: SlotRef },
+    /// Ability `free_token`: put an info token on the own wire `own`.
+    FreeToken { own: SlotRef },
 }
 
 impl Action {
@@ -329,6 +385,8 @@ impl Action {
                 | Action::Compare { .. }
                 | Action::SwapWires { .. }
                 | Action::Peek { .. }
+                | Action::FreeGuess { .. }
+                | Action::FreeToken { .. }
         )
     }
 }
@@ -447,6 +505,36 @@ pub enum Event {
         target: SlotRef,
         wire: WireId,
     },
+    /// `value_die`: the dice and the value they pick.
+    Roll { dice: [u32; 2], value: u32 },
+    /// The actor passed.
+    Pass { actor: PlayerId },
+    /// `value_die`: nobody took the value; a life is lost.
+    NoTaker { value: u32 },
+    /// The guess that follows is doubled.
+    Bet { actor: PlayerId },
+    /// The guess that follows is free.
+    FreeGuess { actor: PlayerId },
+    /// A token from the ability `free_token`.
+    FreeToken {
+        actor: PlayerId,
+        own: SlotRef,
+        wire: WireId,
+    },
+    /// `fuse`: a round without a cut cost a life.
+    Fuse,
+    /// An event drew `ability`. `target` is the wire a `peek` looked at.
+    Ability {
+        actor: PlayerId,
+        trigger: Trigger,
+        ability: Ability,
+        target: Option<SlotRef>,
+    },
+    /// `swap_adjacent`: the two neighbouring wires changed places. The sorted
+    /// order of the stand stays known to everybody.
+    Crossed { a: SlotRef, b: SlotRef },
+    /// `swap_stands`: the owners of the two stands swapped them.
+    StandSwap { a: StandId, b: StandId },
 }
 
 impl Event {
@@ -620,6 +708,12 @@ pub struct WireCoop {
     /// The running streak (goal `streak` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streak: Option<StreakState>,
+    /// Public state of the turn rules and events.
+    #[serde(default, skip_serializing_if = "ModuleState::is_default")]
+    pub modules: ModuleState,
+    /// Randomness of the die and the events; never part of a view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chance: Option<Rng>,
 }
 
 /// Lock state of one equipment card, from the cut wires on the table.
@@ -738,6 +832,9 @@ pub struct View {
     /// The running streak (goal `streak` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streak: Option<StreakState>,
+    /// State of the turn rules and events.
+    #[serde(default, skip_serializing_if = "ModuleState::is_default")]
+    pub modules: ModuleState,
 }
 
 impl View {
@@ -773,6 +870,23 @@ impl WireCoop {
         if let Some(goal) = &def.goal {
             prepare_goal(config, goal, num_players, &mut table)?;
         }
+        if def.value_die {
+            let bad = |m: &str| {
+                Err(WireError::Data(DataError(format!(
+                    "mission `{}`: `value_die` {m}",
+                    config.mission.id
+                ))))
+            };
+            if def.fuse {
+                return bad("cannot be combined with `fuse`");
+            }
+            if matches!(def.goal, Some(GoalDef::RedHunt { .. })) {
+                return bad("cannot be combined with the goal `red_hunt`");
+            }
+            if table.iter().any(|t| t.value.is_some_and(|v| v >= 64)) {
+                return bad("needs values below 64");
+            }
+        }
         let helpers = if def.helpers {
             config.helpers.clone()
         } else {
@@ -787,6 +901,11 @@ impl WireCoop {
             helpers: !helpers.is_empty(),
             mark_value: def.mark_value,
             goal: None,
+            value_die: def.value_die,
+            bet: def.bet,
+            fuse: def.fuse,
+            bomb_in_hand: def.bomb_in_hand,
+            events: def.events.clone(),
         };
         let mut toggles = config.mission.toggles;
         toggles.solo_cut &= !def.no_solo_cut;
@@ -823,6 +942,7 @@ impl WireCoop {
                         wire,
                         state: SlotState::Hidden,
                         mark: None,
+                        not_values: 0,
                     })
                     .collect()
             })
@@ -843,7 +963,11 @@ impl WireCoop {
         } else {
             Vec::new()
         };
+        let modules = ModuleState::new(&setup.rules);
+        let chance = setup.rules.uses_chance().then(|| Rng::seed_from_u64(0));
         WireCoop {
+            modules,
+            chance,
             mission: config.mission.id.clone(),
             wires: setup.wires,
             failure_limit: setup.failure_limit,
@@ -1076,14 +1200,14 @@ impl WireCoop {
             }
         }
         self.marking = false;
-        self.settle_active(self.start);
+        self.first_turn();
     }
 
     /// Starts a game with a chosen deal instead of a random one: `deal[s]`
     /// lists the wire keys (`number:3`, `hazard:3.5`) of stand `s` (there must
     /// be [`stand_count`] stands); seat 0 acts first, and seat `p` holds
-    /// helper card `p` of the config. Nothing starts face up. Used for tests
-    /// and puzzles.
+    /// helper card `p` of the config. Nothing starts face up; a die and events
+    /// draw from `chance` seeded with 0. Used for tests and puzzles.
     pub fn new_with_deal(
         config: &Config,
         players: usize,
@@ -1233,7 +1357,23 @@ impl WireCoop {
         out
     }
 
+    /// Whether `player` can take a turn. The holder of the bomb needs a solo
+    /// cut, or somebody else to act so that a pass is possible.
     fn can_act(&self, player: PlayerId) -> bool {
+        if self.modules.bomb != Some(player) {
+            return self.can_cut(player);
+        }
+        self.uncut_where(|p| p == player) > 0
+            && (!self.solo_cuts(player, self.nameable_mask()).is_empty()
+                || self.others_can_cut(player))
+    }
+
+    fn others_can_cut(&self, player: PlayerId) -> bool {
+        (0..self.players).any(|p| p != player && self.can_cut(p))
+    }
+
+    /// Whether `player` has a move that cuts or points, bomb aside.
+    fn can_cut(&self, player: PlayerId) -> bool {
         let others_uncut = |allowed: &dyn Fn(StandId) -> bool| {
             self.stands.iter().enumerate().any(|(s, stand)| {
                 self.owners[s] != player
@@ -1260,29 +1400,47 @@ impl WireCoop {
             .all(|s| s.state == SlotState::Cut || !self.wires[s.wire].must_cut())
     }
 
-    /// Picks the first seat from `from` on that can act, or ends the game.
-    fn settle_active(&mut self, from: PlayerId) {
+    /// Ends the game if the goal is met or out of reach. Returns whether the
+    /// game is over.
+    fn check_end(&mut self) -> bool {
         if self.outcome.is_some() {
-            return;
+            return true;
         }
         self.refresh_streak();
         if self.goal_met() {
             self.outcome = Some(Outcome::Won);
-            return;
-        }
-        if self.goal_impossible() {
+        } else if self.goal_impossible() {
             self.outcome = Some(Outcome::Lost {
                 cause: LossCause::GoalImpossible,
             });
+        }
+        self.outcome.is_some()
+    }
+
+    /// Picks the first seat from `from` on that can act, or ends the game.
+    /// While a die is on the table, `from` is where its offer goes on.
+    fn settle_active(&mut self, from: PlayerId) {
+        if self.check_end() {
+            return;
+        }
+        if self.modules.die.is_some() {
+            self.settle_offer(from);
             return;
         }
         let n = self.players;
-        for step in 0..n {
-            let p = (from + step) % n;
-            if self.can_act(p) {
-                self.active = p;
-                return;
+        // A bomb that stops the only seat that could act moves on.
+        for _ in 0..n {
+            for step in 0..n {
+                let p = (from + step) % n;
+                if self.can_act(p) {
+                    self.active = p;
+                    return;
+                }
             }
+            if self.modules.bomb.is_none() {
+                break;
+            }
+            self.pass_bomb();
         }
         self.outcome = Some(Outcome::Lost {
             cause: LossCause::Stalemate,
@@ -1608,10 +1766,47 @@ impl WireCoop {
                 _ => bad("the setup marks come first"),
             };
         }
-        let mask = self.nameable_mask();
+        let mask = self.turn_mask();
+        if matches!(
+            action,
+            Action::Guess { .. }
+                | Action::BetGuess { .. }
+                | Action::DoubleGuess { .. }
+                | Action::DoubleDetector { .. }
+                | Action::Declare { .. }
+                | Action::FreeGuess { .. }
+        ) && self.modules.bomb == Some(player)
+        {
+            return bad("the holder of the bomb may not guess");
+        }
         match *action {
             Action::Mark { .. } | Action::MarkAs { .. } => bad("the setup marks are over")?,
-            Action::Guess { target, own } => {
+            Action::BetGuess { .. } if !self.rules.bet => bad("this mission has no bets")?,
+            Action::Pass => {
+                if !self.may_pass(player) {
+                    return bad("the actor may not pass");
+                }
+            }
+            Action::FreeGuess { target, own } => {
+                if self.modules.free_guesses_of(player) == 0 {
+                    return bad("the actor has no free guess");
+                }
+                self.check_target(player, target)?;
+                self.check_own(player, own, self.nameable_mask())?;
+                self.check_core(player, target)?;
+            }
+            Action::FreeToken { own } => {
+                if self.modules.free_tokens_of(player) == 0 {
+                    return bad("the actor has no free token");
+                }
+                if self.owners.get(own.stand) != Some(&player)
+                    || !self.is_hidden(own)
+                    || !self.token_available(self.wire_at(own))
+                {
+                    return bad("a token needs an own face-down wire and a token left");
+                }
+            }
+            Action::Guess { target, own } | Action::BetGuess { target, own } => {
                 self.check_target(player, target)?;
                 self.check_own(player, own, mask)?;
                 self.check_core(player, target)?;
@@ -1639,6 +1834,9 @@ impl WireCoop {
             } => {
                 if !matches!(self.card_effect(card)?, Effect::DoubleGuess {}) {
                     return bad("that card is not a double guess");
+                }
+                if self.modules.die.is_some() {
+                    return bad("a die turn names one value only");
                 }
                 self.check_target(player, target)?;
                 let w = self.check_own(player, own, mask)?;
@@ -1739,7 +1937,9 @@ impl WireCoop {
         if hazard || !self.absorb() {
             self.failures += 1;
         }
-        if !self.rules.hidden_tokens {
+        if let Some(die) = self.modules.die {
+            self.stands[target.stand][target.slot].not_values |= 1 << die.value;
+        } else if !self.rules.hidden_tokens {
             self.place_token(target);
         }
         if hazard {
@@ -1789,7 +1989,8 @@ impl WireCoop {
     }
 
     /// A declaration (already checked).
-    fn declare(&mut self, actor: PlayerId, target: SlotRef) {
+    /// Returns whether the declared wire was cut.
+    fn declare(&mut self, actor: PlayerId, target: SlotRef) -> bool {
         let Some(Goal::RedHunt { forgiving, .. }) = self.rules.goal else {
             unreachable!("checked: a red hunt")
         };
@@ -1813,6 +2014,7 @@ impl WireCoop {
                 cause: LossCause::WrongDeclaration,
             });
         }
+        hit
     }
 
     fn cut(&mut self, r: SlotRef) {
@@ -1883,9 +2085,8 @@ impl WireCoop {
                 let (wa, wb) = (self.wire_at(a), self.wire_at(b));
                 self.stands[a.stand][a.slot].wire = wb;
                 self.stands[b.stand][b.slot].wire = wa;
-                // Stable: equal wires keep their order.
-                self.stands[a.stand].sort_by_key(|s| s.wire);
-                self.stands[b.stand].sort_by_key(|s| s.wire);
+                self.sort_stand(a.stand);
+                self.sort_stand(b.stand);
                 self.peeks
                     .retain(|k| k.target.stand != a.stand && k.target.stand != b.stand);
                 self.log.push(Event::Swap {
@@ -1895,13 +2096,17 @@ impl WireCoop {
                     b,
                 });
             }
+            Action::FreeGuess { target, own } => self.free_guess(player, target, own),
+            Action::FreeToken { own } => self.free_token(player, own),
             Action::Mark { .. }
             | Action::MarkAs { .. }
             | Action::Guess { .. }
             | Action::SoloCut { .. }
             | Action::DoubleGuess { .. }
             | Action::DoubleDetector { .. }
-            | Action::Declare { .. } => {
+            | Action::Declare { .. }
+            | Action::BetGuess { .. }
+            | Action::Pass => {
                 unreachable!("not a free action")
             }
         }
@@ -1922,7 +2127,7 @@ impl WireCoop {
             Some(next) => self.active = next,
             None => {
                 self.marking = false;
-                self.settle_active(self.start);
+                self.first_turn();
             }
         }
     }
@@ -2061,6 +2266,9 @@ impl Game for WireCoop {
         }
         // Last, so a mission without a goal draws the same numbers as before.
         game.init_goal(config.mission.rules.goal.as_ref(), Some(&mut rng));
+        if game.rules.uses_chance() {
+            game.chance = Some(rng.fork());
+        }
         game.begin();
         Ok(game)
     }
@@ -2095,7 +2303,8 @@ impl Game for WireCoop {
             }
             return marks;
         }
-        let mask = self.nameable_mask();
+        let mask = self.turn_mask();
+        let armed = self.modules.bomb == Some(player);
         let mut actions: Vec<Action> = self
             .solo_cuts(player, mask)
             .into_iter()
@@ -2114,6 +2323,9 @@ impl Game for WireCoop {
                 }
             }
         }
+        if armed {
+            targets.clear();
+        }
         if matches!(self.rules.goal, Some(Goal::RedHunt { .. })) {
             actions.extend(targets.iter().map(|&target| Action::Declare { target }));
         }
@@ -2128,6 +2340,7 @@ impl Game for WireCoop {
             if self.uses_left[card] == 0
                 || !matches!(eq.effect, Effect::DoubleGuess {})
                 || !self.is_unlocked(card)
+                || self.modules.die.is_some()
             {
                 continue;
             }
@@ -2216,6 +2429,7 @@ impl Game for WireCoop {
                 Effect::DoubleGuess {} | Effect::AbsorbFailure {} => {}
             }
         }
+        self.module_actions(player, &targets, &own, &mut actions);
         actions
     }
 
@@ -2244,18 +2458,34 @@ impl Game for WireCoop {
             }
             _ => {}
         }
+        let closed = self.closed_values();
         if action.is_free() {
             self.apply_free(player, action);
+            self.draw_closed(player, closed);
             // The turn goes on, unless the action left the actor stuck.
             self.settle_active(player);
+            if self.active != player {
+                self.end_round(player);
+            }
             return Ok(());
         }
-        match action {
-            Action::Guess { target, own } => {
+        if action == Action::Pass {
+            self.pass(player);
+            return Ok(());
+        }
+        let bet = matches!(action, Action::BetGuess { .. });
+        let die = self.modules.die.is_some();
+        // Whether the move cut what it pointed at.
+        let hit = match action {
+            Action::Guess { target, own } | Action::BetGuess { target, own } => {
                 let named = self.wire_at(own);
                 let actual = self.wire_at(target);
+                if bet {
+                    self.log.push(Event::Bet { actor: player });
+                }
                 if self.detonate(player, &[target]) {
                     self.note_miss();
+                    false
                 } else if actual == named {
                     self.note_cut(named);
                     self.cut(target);
@@ -2268,17 +2498,20 @@ impl Game for WireCoop {
                         hit: true,
                         no_token: false,
                     });
+                    true
                 } else {
                     self.log.push(Event::Guess {
                         actor: player,
                         target,
                         own: Some(own),
-                        wire: self.toggles.public_claims.then_some(named),
+                        // The value of a die turn is public anyway.
+                        wire: (self.toggles.public_claims || die).then_some(named),
                         hit: false,
-                        no_token: self.token_blocked(target),
+                        no_token: !die && self.token_blocked(target),
                     });
                     self.miss(target, actual);
                     self.note_miss();
+                    false
                 }
             }
             Action::DoubleGuess {
@@ -2292,6 +2525,7 @@ impl Game for WireCoop {
                 let actual = self.wire_at(target);
                 if self.detonate(player, &[target]) {
                     self.note_miss();
+                    false
                 } else if actual == named || actual == named_other {
                     self.note_cut(actual);
                     self.cut(target);
@@ -2305,6 +2539,7 @@ impl Game for WireCoop {
                         cut: Some(actual),
                         no_token: false,
                     });
+                    true
                 } else {
                     self.log.push(Event::DoubleGuess {
                         actor: player,
@@ -2317,6 +2552,7 @@ impl Game for WireCoop {
                     });
                     self.miss(target, actual);
                     self.note_miss();
+                    false
                 }
             }
             Action::DoubleDetector { a, b, own } => {
@@ -2328,7 +2564,10 @@ impl Game for WireCoop {
                     .min_by_key(|r| r.slot);
                 let mined = self.detonate(player, &[a, b]);
                 match cut {
-                    _ if mined => self.note_miss(),
+                    _ if mined => {
+                        self.note_miss();
+                        false
+                    }
                     Some(hit) => {
                         self.note_cut(named);
                         self.cut(hit);
@@ -2343,6 +2582,7 @@ impl Game for WireCoop {
                             cut: Some(hit),
                             no_token: false,
                         });
+                        true
                     }
                     None => {
                         self.log.push(Event::DoubleDetector {
@@ -2350,13 +2590,14 @@ impl Game for WireCoop {
                             a,
                             b,
                             own: Some(own),
-                            wire: self.toggles.public_claims.then_some(named),
+                            wire: (self.toggles.public_claims || die).then_some(named),
                             hit: false,
                             cut: None,
-                            no_token: self.token_blocked(a),
+                            no_token: !die && self.token_blocked(a),
                         });
                         self.miss(a, self.wire_at(a));
                         self.note_miss();
+                        false
                     }
                 }
             }
@@ -2377,21 +2618,13 @@ impl Game for WireCoop {
                     wire,
                     count,
                 });
+                true
             }
-            _ => unreachable!("free actions and marks are handled above"),
-        }
+            _ => unreachable!("passes, free actions and marks are handled above"),
+        };
+        self.resolve(player, hit, bet, closed);
         self.turn += 1;
-        self.settle_active((player + 1) % self.players);
-        if self.outcome.is_none()
-            && self
-                .rules
-                .turn_limit
-                .is_some_and(|limit| self.turn >= limit)
-        {
-            self.outcome = Some(Outcome::Lost {
-                cause: LossCause::TurnLimit,
-            });
-        }
+        self.end_turn(player);
         Ok(())
     }
 
@@ -2413,6 +2646,7 @@ impl Game for WireCoop {
                             || self.peeked(player, SlotRef { stand: st, slot: i }))
                         .then_some(s.wire),
                         mark: s.mark,
+                        not_values: s.not_values,
                     })
                     .collect()
             })
@@ -2447,6 +2681,7 @@ impl Game for WireCoop {
             stands,
             log: self.log.iter().map(|e| e.redacted_for(player)).collect(),
             streak: self.streak,
+            modules: self.modules.clone(),
         }
     }
 
@@ -2468,10 +2703,12 @@ impl Game for WireCoop {
                     SlotKnowledge::Known(w) => {
                         // A face-down wire of another seat that the view
                         // shows: a peek.
-                        if s.wire.is_some()
-                            && view.owners[st] != view.player
-                            && s.state == SlotState::Hidden
-                        {
+                        // A face-down wire, or one whose token may be off
+                        // (a seat remembers a stand it swapped away).
+                        let covered = s.state == SlotState::Hidden
+                            || s.mark
+                                .is_some_and(|m| !m.exact && s.state != SlotState::Cut);
+                        if s.wire.is_some() && view.owners[st] != view.player && covered {
                             peeks.push(Peek {
                                 viewer: view.player,
                                 target: at,
@@ -2485,6 +2722,7 @@ impl Game for WireCoop {
                     wire,
                     state: s.state,
                     mark: s.mark,
+                    not_values: s.not_values,
                 });
             }
             stands.push(out);
@@ -2514,6 +2752,8 @@ impl Game for WireCoop {
             outcome: view.outcome,
             log: view.log.clone(),
             streak: view.streak,
+            modules: view.modules.clone(),
+            chance: view.rules.uses_chance().then(|| rng.fork()),
         }
     }
 }

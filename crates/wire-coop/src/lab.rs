@@ -9,10 +9,12 @@
 //! every stand) at the start and the changes of each step.
 
 use crate::bot::{DeductionAgent, RandomAgent, DEFAULT_SAMPLES, DEFAULT_USE_THRESHOLD};
-use crate::data::{EquipmentSet, GoalDef, MissionSet, WireType, DEFAULT_MISSION};
+use crate::data::{
+    Ability, EquipmentSet, GoalDef, MissionSet, RulesDef, WireType, DEFAULT_MISSION,
+};
 use crate::game::{
-    Action, Config, Event, Goal, LossCause, Mark, Outcome, Slot, SlotRef, SlotState, StreakState,
-    WireCoop, WireId,
+    stand_owners, Action, Config, DieRoll, Event, Goal, LossCause, Mark, Outcome, Slot, SlotRef,
+    SlotState, StreakState, WireCoop, WireId,
 };
 use crate::sim::step_bound;
 use engine::{play_traced, Agent, Game, PlayError, PlayerId, Trace};
@@ -132,6 +134,46 @@ fn goal_label(id: &str) -> &'static str {
     }
 }
 
+fn rule_label(id: &str) -> &'static str {
+    match id {
+        "value_die" => "Kość wartości (2k6 wybiera, co ciąć)",
+        "bet" => "Zakład (podwojenie stawki strzału)",
+        "fuse" => "Lont (runda bez cięcia kosztuje życie)",
+        "bomb_in_hand" => "Bomba w ręku (kto ją ma, nie strzela)",
+        _ => "?",
+    }
+}
+
+fn ability_label(ability: Ability) -> &'static str {
+    match ability {
+        Ability::Peek => "Podejrzenie kabla",
+        Ability::FreeGuess => "Darmowy strzał",
+        Ability::ExtraLife => "+1 życie",
+        Ability::FreeToken => "Darmowy żeton na własnym kablu",
+        Ability::LoseLife => "-1 życie",
+        Ability::SwapAdjacent => "Zamiana sąsiednich kabli",
+        Ability::SwapStands => "Zamiana stojaków między graczami",
+    }
+}
+
+fn ability_option(id: &str, label: &str) -> OptionField {
+    OptionField {
+        id: id.into(),
+        label: label.into(),
+        description: "Zdolności losowane przy tym zdarzeniu. Pusta lista wyłącza je.".into(),
+        kind: OptionKind::Multi {
+            choices: Ability::ALL
+                .iter()
+                .map(|&a| Choice {
+                    id: a.id().into(),
+                    label: ability_label(a).into(),
+                })
+                .collect(),
+            default: Vec::new(),
+        },
+    }
+}
+
 fn place(r: SlotRef) -> String {
     format!("stanowisko {}, miejsce {}", r.stand + 1, r.slot + 1)
 }
@@ -201,6 +243,20 @@ fn describe(g: &WireCoop, joint: &[(PlayerId, Action)]) -> String {
                 Action::Declare { target } => {
                     format!("deklaruje, że drut ({}) kończy grę", place(target))
                 }
+                Action::BetGuess { target, own } => format!(
+                    "podwaja stawkę: wskazuje drut ({}) i nazywa typ {}",
+                    place(target),
+                    own_id(g, own)
+                ),
+                Action::Pass => "pasuje".to_string(),
+                Action::FreeGuess { target, own } => format!(
+                    "strzela za darmo: wskazuje drut ({}) i nazywa typ {}",
+                    place(target),
+                    own_id(g, own)
+                ),
+                Action::FreeToken { own } => {
+                    format!("kładzie darmowy żeton na własnym drucie ({})", place(own))
+                }
             };
             format!("Gracz {} {what}", p + 1)
         })
@@ -260,6 +316,16 @@ pub struct FrameStatus {
     /// The running streak (goal `streak` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streak: Option<StreakState>,
+    /// The roll being offered (`value_die`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub die: Option<DieRoll>,
+    /// The seat that holds the bomb (`bomb_in_hand`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bomb: Option<PlayerId>,
+    /// The seat of each stand, once stands have changed hands (otherwise
+    /// [`FrameSetup::owners`] holds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owners: Option<Vec<PlayerId>>,
 }
 
 /// The whole table at one moment.
@@ -278,6 +344,13 @@ pub struct SlotChange {
     pub wire: WireId,
     pub state: SlotState,
     pub mark: Option<Mark>,
+    /// `not X` marks of `value_die` (bit `X` per value).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_values: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One step: who did what and what it changed.
@@ -304,6 +377,9 @@ fn status(g: &WireCoop) -> FrameStatus {
         helper_used: g.helper_used.clone(),
         outcome: g.outcome,
         streak: g.streak,
+        die: g.modules.die,
+        bomb: g.modules.bomb,
+        owners: (g.owners != stand_owners(g.players)).then(|| g.owners.clone()),
     }
 }
 
@@ -320,6 +396,7 @@ fn changes(before: &[Vec<Slot>], after: &[Vec<Slot>]) -> Vec<SlotChange> {
                     wire: b.wire,
                     state: b.state,
                     mark: b.mark,
+                    not_values: b.not_values,
                 });
             }
         }
@@ -372,18 +449,18 @@ fn frames(mut game: WireCoop, trace: &Trace) -> Result<serde_json::Value, String
     .map_err(|e| e.to_string())
 }
 
-fn selected_equipment(options: &serde_json::Value) -> Result<Vec<String>, String> {
-    match options.get("equipment") {
+fn id_list(options: &serde_json::Value, key: &str) -> Result<Vec<String>, String> {
+    match options.get(key) {
         None | Some(serde_json::Value::Null) => Ok(Vec::new()),
         Some(serde_json::Value::Array(a)) => a
             .iter()
             .map(|v| {
                 v.as_str()
                     .map(str::to_string)
-                    .ok_or_else(|| "equipment must be a list of ids".to_string())
+                    .ok_or_else(|| format!("{key} must be a list of ids"))
             })
             .collect(),
-        Some(_) => Err("equipment must be a list of ids".into()),
+        Some(_) => Err(format!("{key} must be a list of ids")),
     }
 }
 
@@ -409,6 +486,21 @@ pub fn config_from_options(options: &serde_json::Value, players: usize) -> Resul
             None => return Err("goal must be an id".into()),
         },
     }
+    for rule in id_list(options, "rules")? {
+        if !mission.rules.enable(&rule) {
+            return Err(format!("unknown rule {rule}"));
+        }
+    }
+    for (key, list) in [
+        ("on_value_closed", &mut mission.rules.events.on_value_closed),
+        ("on_miss", &mut mission.rules.events.on_miss),
+    ] {
+        for ability in id_list(options, key)? {
+            list.push(
+                Ability::from_id(&ability).ok_or_else(|| format!("unknown ability {ability}"))?,
+            );
+        }
+    }
     if players < mission.players.min || players > mission.players.max {
         return Err(format!(
             "mission {id} needs {}..={} players",
@@ -416,7 +508,7 @@ pub fn config_from_options(options: &serde_json::Value, players: usize) -> Resul
         ));
     }
     let set = EquipmentSet::builtin();
-    let cards = selected_equipment(options)?
+    let cards = id_list(options, "equipment")?
         .iter()
         .map(|c| {
             set.get(c)
@@ -491,6 +583,26 @@ impl GameLab for WireCoopLab {
                         default: NO_GOAL.into(),
                     },
                 },
+                OptionField {
+                    id: "rules".into(),
+                    label: "Zasady tur".into(),
+                    description: "Dodatkowe zasady przebiegu tur, domyślnie wyłączone. Kości \
+                                  wartości nie można łączyć z lontem ani z polowaniem na \
+                                  czerwone."
+                        .into(),
+                    kind: OptionKind::Multi {
+                        choices: RulesDef::TURN_RULES
+                            .iter()
+                            .map(|&id| Choice {
+                                id: id.into(),
+                                label: rule_label(id).into(),
+                            })
+                            .collect(),
+                        default: Vec::new(),
+                    },
+                },
+                ability_option("on_value_closed", "Zdarzenia po zamknięciu wartości"),
+                ability_option("on_miss", "Zdarzenia po pudle"),
             ],
             profiles: Risk::ALL
                 .iter()
@@ -550,7 +662,12 @@ impl GameLab for WireCoopLab {
             Some(Outcome::Won) => ((0..scenario.players).collect(), "won".to_string()),
             Some(Outcome::Lost { cause }) => (Vec::new(), cause.as_str().to_string()),
             None => {
-                return GameRecord::failed(seed, steps, "game ended without an outcome".into(), false)
+                return GameRecord::failed(
+                    seed,
+                    steps,
+                    "game ended without an outcome".into(),
+                    false,
+                )
             }
         };
         let metrics = (0..scenario.players)
