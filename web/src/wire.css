@@ -290,7 +290,14 @@ main.wire section.w-marks {
 /* ---- The stage: the felt with the arc, the middle and my seat ---- */
 
 .w-stage {
-  --arc-drop: 30px;
+  /*
+   * One wire cell of the others' stands and of mine. These are the fallbacks; on a
+   * desktop the stage is a size container and the cells are worked out from its
+   * real height and width (see the media query below), so nothing depends on how
+   * much chrome (header, status) the page has around the table.
+   */
+  --cell-opp: 26px;
+  --cell-me: 38px;
   --rot-k: 1;
   --card-w: 64px;
   position: relative;
@@ -314,9 +321,7 @@ main.wire section.w-marks {
 
 @media (min-width: 900px) {
   .w-stage {
-    --arc-drop: 42px;
-    --arc-pad: 58px;
-    --card-w: 84px;
+    --card-w: clamp(56px, min(6vw, 10vh), 84px);
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-areas:
@@ -332,18 +337,52 @@ main.wire section.w-marks {
   main.table.wire > .w-stage {
     flex: 1;
     min-height: 0;
+    /* The stage gets its height from the page (flex), so its own size can be queried: cqh and cqw below. */
+    container-type: size;
+  }
+
+  /*
+   * The cells follow the real stage height: the arc takes about 37% of it, my seat
+   * 38%, the middle the rest. The cells of the others are also limited by the width
+   * (--wires is the number of wires on the arc, set by wire-table.ts).
+   */
+  .w-stage > .w-arc {
+    /* The arc is 4 cells tall plus twice the swing of its turned stands, plus the head and gaps. */
+    --arc-k: calc(4 + 2 * var(--swing, 0) * var(--stand-wires, 12));
+    --cell-opp: clamp(16px, min((100cqh * 0.38 - 40px) / var(--arc-k), (100cqw - 250px) / (var(--wires, 24) + 6)), 44px);
+  }
+
+  .w-stage > .w-zone.z-bottom {
+    --cell-me: clamp(26px, (100cqh * 0.34 - 48px) / 4, 56px);
+  }
+
+  .w-stage .trk-svg {
+    max-height: max(56px, 15cqh);
+  }
+
+  /* My helper card is as tall as my seat allows (a card is 240 x 340, drawn 1.3 times the base width). */
+  .w-stage .w-zone.z-bottom .w-helper.mine {
+    --card-w-base: clamp(44px, calc((100cqh * 0.34 - 30px) / 1.84), 84px);
   }
 }
 
 /* Phones: the arc compresses (smaller stands, a flatter curve); tap a stand to zoom it. */
 @media (max-width: 899px) {
   .w-stage {
-    --arc-drop: 14px;
-    --arc-pad: 22px;
+    --cell-me: 30px;
     --card-w: 54px;
     --rot-k: 0.55;
-    padding: 6px 30px 6px 6px;
+    /* The right gutter holds the pool tab (32px wide). */
+    padding: 6px 36px 6px 6px;
     border-width: 4px;
+  }
+
+  /* The cells of the others share the width (about 36 wires at most on the arc); the curve is flatter. */
+  .w-stage .w-arc {
+    --cell-opp: clamp(7px, calc((100vw - 64px) / (var(--wires, 24) + 4)), 22px);
+    --arc-drop: calc(var(--cell-opp) * 0.6);
+    /* The outer stands are turned: their corners swing out sideways, so keep them off the border. */
+    padding-inline: 14px;
   }
 
   .w-arc {
@@ -356,13 +395,12 @@ main.wire section.w-marks {
   }
 
   main.wire section.w-stand {
-    --cell-max: 22px;
     padding: 3px 1px 2px;
     border-width: 1px;
   }
 
-  main.wire section.w-stand.mine {
-    --cell-max: 30px;
+  .w-stand-head .w-legend {
+    display: none;
   }
 
   .w-arc .w-stand-head {
@@ -375,16 +413,8 @@ main.wire section.w-marks {
     display: none;
   }
 
-  .w-arc .w-no {
-    display: none;
-  }
-
   .w-wires {
     gap: 1px;
-  }
-
-  .w-mark {
-    max-width: 22px;
   }
 
   .w-wire,
@@ -416,10 +446,6 @@ main.wire section.w-marks {
 
   .w-pool {
     width: 216px;
-  }
-
-  .w-pool-wrap {
-    top: 34%;
   }
 }
 
@@ -540,8 +566,12 @@ main.wire section.w-marks {
     background 0.25s ease;
 }
 
-/* The seat whose turn it is. */
-.w-zone.active {
+/*
+ * The seat whose turn it is. My own zone is a plain rectangle and gets a frame;
+ * the others sit rotated on the arc, so their highlight is drawn on the rotated
+ * stand itself (.w-stand.active), not on the axis-aligned zone around it.
+ */
+.w-zone.z-bottom.active {
   background: rgba(242, 184, 75, 0.1);
   box-shadow:
     0 0 0 2px var(--accent),
@@ -554,19 +584,28 @@ main.wire section.w-marks {
   justify-content: space-around;
   align-items: flex-start;
   gap: 6px;
-  padding: 4px 0 calc(var(--arc-drop) + var(--arc-pad, 6px));
+  /*
+   * The turned stands swing their corners up and down by --swing-px (the widest
+   * stand times the arc's sine factor, wire-arc.ts); the outer ones also drop by
+   * --arc-drop. The room above and below is worked out from exactly that.
+   */
+  --cell-opp: 26px;
+  --arc-drop: calc(var(--cell-opp) * 1.1);
+  --swing-px: calc(var(--cell-opp) * var(--stand-wires, 12) * var(--swing, 0) * var(--rot-k, 1));
+  padding: calc(max(0px, var(--swing-px) - var(--arc-drop)) + 4px) 0 calc(var(--arc-drop) + var(--swing-px) + 6px);
   min-width: 0;
 }
 
 .w-arc > .w-zone {
   flex-direction: row;
   align-items: flex-start;
+  justify-content: center;
   gap: 4px;
   max-width: 560px;
 }
 
 .w-arc .w-stand {
-  flex: var(--slots, 1) 1 0;
+  flex: 0 1 auto;
   transform-origin: 50% 100%;
   transform: translateY(calc(var(--drop, 0) * var(--arc-drop))) rotate(calc(var(--rot, 0deg) * var(--rot-k)));
 }
@@ -588,13 +627,14 @@ main.wire section.w-marks {
 }
 
 .w-mine-stands .w-stand {
-  flex: 1 1 0;
+  flex: 0 1 auto;
 }
 
 /* ---- The middle: the progress track and the failure fuse ---- */
 
 .w-centre {
   grid-area: centre;
+  position: relative;
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -629,7 +669,7 @@ main.wire section.w-marks {
 
 @media (min-width: 900px) {
   .trk-svg {
-    max-height: 150px;
+    max-height: clamp(72px, 15vh, 150px);
   }
 }
 
@@ -678,9 +718,8 @@ main.wire section.w-marks {
 
 .w-pool-wrap {
   position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
+  left: calc(100% + 3px);
+  top: 0;
   z-index: 4;
 }
 
@@ -691,8 +730,7 @@ main.wire section.w-marks {
   gap: 6px;
   width: 32px;
   padding: 10px 2px;
-  border-radius: 10px 0 0 10px;
-  border-right: 0;
+  border-radius: 10px;
   background: #5a4029;
   border-color: #8a6a43;
   color: #f4efe2;
@@ -819,7 +857,7 @@ main.wire section.w-marks {
 /* ---- Stands (trays) ---- */
 
 main.wire section.w-stand {
-  --cell-max: 30px;
+  --cell-max: var(--cell-opp);
   background: rgba(0, 0, 0, 0.26);
   padding: 4px 3px 3px;
   border: 2px solid transparent;
@@ -834,12 +872,47 @@ main.wire section.w-stand {
 }
 
 main.wire section.w-stand.mine {
-  --cell-max: 44px;
+  --cell-max: var(--cell-me);
   background: rgba(255, 255, 255, 0.1);
 }
 
+/* The stand of the seat on turn: the frame is the stand's own (it turns with it on the arc). */
 main.wire section.w-stand.active {
   border-color: var(--accent);
+  background: rgba(242, 184, 75, 0.16);
+  box-shadow:
+    0 0 0 2px rgba(242, 184, 75, 0.55),
+    0 0 16px rgba(242, 184, 75, 0.45);
+}
+
+/* My own seat already has the frame of its zone: one frame is enough. */
+main.wire section.w-stand.mine.active {
+  box-shadow: none;
+}
+
+/* What is private and what is public, spelled out on my own stand. */
+.w-legend {
+  display: inline-flex;
+  gap: 4px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.w-legend .lg {
+  font-style: normal;
+  padding: 0 6px;
+  border-radius: 8px;
+}
+
+.w-legend .lg.priv {
+  border: 1px dashed rgba(150, 195, 255, 0.75);
+  color: #bcd8ff;
+}
+
+.w-legend .lg.pub {
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-weight: 700;
 }
 
 .w-stand-head {
@@ -895,7 +968,7 @@ main.wire section.w-stand.active {
 
 /* One wire with its mark slot in front of it. */
 .w-cell {
-  flex: 1 1 0;
+  flex: 0 1 var(--cell-max);
   min-width: 0;
   max-width: var(--cell-max);
   display: flex;
@@ -940,19 +1013,53 @@ button.w-wire {
   display: block;
 }
 
-.w-no {
-  margin-top: 2px;
-  font-size: 9px;
-  opacity: 0.75;
+/* My own wires and the ones I peeked at: the value is private (a dashed pocket and an eye). */
+.w-wire.mine:not(.cut),
+.w-wire.peeked {
+  background: rgba(60, 100, 150, 0.2);
+  border: 2px dashed rgba(150, 195, 255, 0.6);
 }
 
-.w-wire.cut .w-svg {
-  opacity: 0.8;
+.w-wire.mine:not(.cut)::after,
+.w-wire.peeked::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 42%;
+  max-width: 18px;
+  aspect-ratio: 3 / 2;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 16'%3E%3Cpath d='M1 8q11-12 22 0q-11 12-22 0z' fill='%23fff' stroke='%232c6fb5' stroke-width='2'/%3E%3Ccircle cx='12' cy='8' r='3.4' fill='%232c6fb5'/%3E%3C/svg%3E") center / contain no-repeat;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+  pointer-events: none;
 }
 
-/* The mark slot: an empty ring until a token lies in it; the token stays after the cut. */
-.w-mark {
+/* A wire that was cut is gone from the tray: only its terminal and an empty outline stay. */
+.w-wire.cut {
+  opacity: 0.85;
+}
+
+/* In front of the tray: the cut wire, public (everybody sees it); the room stays when there is none. */
+.w-cut {
   width: 100%;
+  aspect-ratio: 40 / 48;
+  display: block;
+}
+
+.w-cut.empty {
+  visibility: hidden;
+}
+
+.w-cut .w-cut-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  filter: drop-shadow(0 0 3px rgba(242, 184, 75, 0.85)) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5));
+}
+
+/* The mark slot: draws nothing until a token lies in it; the token stays after the cut. */
+.w-mark {
+  width: 76%;
   max-width: 34px;
   aspect-ratio: 1;
   margin-inline: auto;
@@ -962,8 +1069,11 @@ button.w-wire {
 }
 
 .w-mark.empty {
-  border: 1.5px dashed rgba(255, 255, 255, 0.26);
-  background: rgba(0, 0, 0, 0.18);
+  visibility: hidden;
+}
+
+.w-mark.has {
+  box-shadow: 0 0 0 2px rgba(242, 184, 75, 0.7);
 }
 
 .w-mark svg {
@@ -981,14 +1091,9 @@ button.w-wire {
   box-shadow: 0 0 0 2px var(--warn);
 }
 
-/* A wire only I have seen (a peek) is drawn face up with an eye on it. */
-.w-wire.peeked {
-  border-color: #3b6a96;
-  border-style: dotted;
-}
-
 /* Another seat's wire I may point at. */
-button.w-wire.pick {
+main.wire button.w-wire.pick {
+  border-style: solid;
   cursor: pointer;
   border-color: var(--accent);
   background: rgba(242, 184, 75, 0.16);
@@ -996,7 +1101,8 @@ button.w-wire.pick {
 }
 
 /* My own wire I may name. */
-button.w-wire.pick-own {
+main.wire button.w-wire.pick-own {
+  border-style: solid;
   cursor: pointer;
   border-color: var(--ok);
   background: rgba(79, 191, 114, 0.18);
@@ -1061,14 +1167,16 @@ button.w-wire.pick-own {
   top: var(--header-h);
   left: 0;
   right: 0;
-  max-height: 58vh;
+  max-height: 72vh;
   overflow: auto;
   z-index: 7;
   padding: 10px 14px 12px;
-  background: rgba(22, 38, 30, 0.97);
+  background: rgba(22, 38, 30, 0.98);
   border-bottom: 3px solid var(--accent);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
   border-radius: 0 0 16px 16px;
+  /* A real enlargement: the cells are about three times the size they have on the arc. */
+  --zoom-cell: clamp(40px, min(13vw, 9vh), 92px);
 }
 
 .w-zoom-head {
@@ -1076,12 +1184,71 @@ button.w-wire.pick-own {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 6px;
+  font-size: 15px;
 }
 
-.w-zoom .w-stand {
-  --cell-max: 48px;
-  max-width: 900px;
-  margin-inline: auto;
+.w-zoom-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+main.wire .w-zoom section.w-stand {
+  --cell-max: var(--zoom-cell);
+  flex: 0 1 auto;
+  max-width: 100%;
+  font-size: 14px;
+}
+
+.w-zoom .w-stand-head {
+  font-size: 14px;
+}
+
+.w-zoom .w-wires {
+  gap: 4px;
+}
+
+.w-zoom .w-cell {
+  flex: 0 1 var(--zoom-cell);
+}
+
+/* The helper card next to the zoomed stand: big, with its state in words (a tap enlarges it further). */
+.w-zoom-helper {
+  --card-w: clamp(110px, min(30vw, 24vh), 200px);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+}
+
+.w-zoom-helper figcaption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  font-size: 14px;
+}
+
+.w-used-badge {
+  padding: 1px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.w-used-badge.ready {
+  background: var(--ok);
+  color: #06210f;
+}
+
+.w-used-badge.used {
+  background: #4a4456;
+  color: #e9e4f2;
 }
 
 .w-overlay.card {
@@ -1105,7 +1272,7 @@ button.w-wire.pick-own {
 
 .w-big-wrap .w-card,
 .w-card.big {
-  --card-w: min(78vw, 340px, calc((100dvh - 140px) * 240 / 340));
+  --card-w: min(78vw, 340px, calc((100dvh - 210px) * 240 / 340));
   cursor: pointer;
 }
 
@@ -1129,6 +1296,158 @@ button.w-wire.pick-own {
   border-radius: 50%;
   font-size: 22px;
   line-height: 1;
+}
+
+
+.w-big-cap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  font-size: 15px;
+  text-align: center;
+}
+
+.w-big-wrap button.w-helper-use {
+  padding: 10px 36px;
+  font-size: 16px;
+  margin: 0;
+  width: auto;
+}
+
+/* ---- The helper drawer: a tab at the right edge, slides out above the progress track ---- */
+
+.w-hd-wrap {
+  position: absolute;
+  left: calc(100% + 3px);
+  bottom: calc(100% + 6px);
+  z-index: 5;
+}
+
+.w-hd-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 32px;
+  padding: 10px 2px;
+  border-radius: 10px;
+  background: #5a4029;
+  border-color: #8a6a43;
+  color: #f4efe2;
+}
+
+.w-hd-label {
+  writing-mode: vertical-rl;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.w-hd-left {
+  font-size: 13px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: 9px;
+  min-width: 20px;
+  padding: 1px 3px;
+  text-align: center;
+}
+
+.w-hd-ico {
+  width: 12px;
+  height: 17px;
+  border-radius: 2px;
+  background: #f4efe2;
+  border: 2px solid #8a6a43;
+}
+
+.w-hd {
+  position: absolute;
+  right: calc(100% + 4px);
+  bottom: 0;
+  /* Wide enough for every helper of the table at once, as wide as the free space allows. */
+  width: max-content;
+  max-width: min(640px, calc(100vw - 96px));
+  max-height: min(70vh, 480px);
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  background: rgba(21, 19, 26, 0.97);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(16px);
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease,
+    visibility 0.2s;
+}
+
+.w-hd-wrap.open .w-hd {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(0);
+}
+
+.w-hd-item {
+  --card-w: clamp(84px, 8vw, 118px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 6px 8px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  cursor: zoom-in;
+}
+
+.w-hd-item.mine {
+  border-color: var(--accent);
+}
+
+.w-hd-item.used {
+  opacity: 0.8;
+}
+
+.w-hd-item.usable {
+  box-shadow: 0 0 0 2px var(--ok);
+}
+
+.w-hd-item .w-card {
+  cursor: inherit;
+}
+
+.w-hd-who {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.w-hd-name {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: var(--card-w);
+  text-align: center;
+  line-height: 1.15;
+}
+
+@media (max-width: 899px) {
+  .w-hd-item {
+    --card-w: 74px;
+  }
+
+  .w-hd {
+    gap: 5px;
+    padding: 6px;
+  }
 }
 
 /* ---- The side panel: log and rules ---- */
@@ -1391,91 +1710,98 @@ main.wire .w-side section {
   }
 }
 
-/* ---- The action bar ---- */
+/* ---- The confirm pill and the tray buttons (no bottom bar) ---- */
 
-main.wire section.w-action {
-  position: sticky;
-  bottom: calc(8px + env(safe-area-inset-bottom));
-  z-index: 6;
-  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.45);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* The pill floats just above my stand, over the lower edge of the middle: it never covers the stand. */
+.w-zone.z-bottom {
+  position: relative;
 }
 
-main.wire section.w-action.mine {
-  border: 2px solid var(--accent);
-}
-
-main.wire section.w-action.idle {
-  box-shadow: none;
-  position: static;
-  padding: 8px 12px;
-}
-
-.w-action p {
-  margin: 0;
-}
-
-/* The action bar sits above the zoomed stand and below the card overlay. */
-main.wire section.w-action {
-  z-index: 9;
-}
-
-/* On wide screens the bar is one row under the table (it is not sticky: the page does not scroll). */
-@media (min-width: 900px) and (min-height: 560px) {
-  main.wire section.w-action {
-    position: static;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 16px;
-    box-shadow: none;
-    padding-block: 8px;
-  }
-
-  .w-action > .w-hint {
-    flex: 1 1 260px;
-  }
-
-  .w-action button.primary {
-    width: auto;
-    padding: 10px 22px;
-  }
-}
-
-.w-picked {
-  font-size: 13px;
-  color: var(--accent);
-}
-
-.w-values {
+.w-act {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  max-width: calc(100% - 8px);
+  padding: 4px 8px;
+  background: rgba(21, 19, 26, 0.96);
+  border: 2px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+}
+
+.w-zone.z-bottom > .w-act {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 3px);
+  /* max-content: an absolutely placed box at left: 50% would only get half the width to fit in. */
+  width: max-content;
+  transform: translateX(-50%);
+  z-index: 8;
+}
+
+.w-zoom-head > .w-act {
+  position: static;
+  transform: none;
+  flex: 1 1 auto;
+  margin: 0 10px;
+  justify-content: flex-start;
+}
+
+.w-act .w-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.w-act button {
+  padding: 4px 10px;
+  font-size: 12px;
+  margin: 0;
+  width: auto;
+}
+
+.w-act button.primary {
+  margin-top: 0;
+}
+
+/* Solo cut and announcement: small buttons in the head of my own tray. */
+.w-tray-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
 }
 
 .w-solo {
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
 }
 
+.w-solo-label {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .w-solo-cut {
-  width: 52px;
-  padding: 4px;
+  width: 30px;
+  padding: 2px;
+  border-color: var(--accent);
 }
 
 .w-solo-cut .w-chip-svg {
   display: block;
+  width: 100%;
+  height: auto;
 }
 
-.w-detector {
+.w-tray-acts .w-announce {
+  padding: 2px 8px;
+  font-size: 11px;
   border-color: var(--accent);
-}
-
-.w-action button.primary {
-  margin-top: 0;
 }
 
 .w-log-list {
@@ -1521,4 +1847,72 @@ main.wire section.w-action {
   margin: 12px 0 0;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* ---- The play-by-play feed (top centre, outside the redrawn table) ---- */
+
+.w-feed {
+  position: fixed;
+  top: calc(var(--header-h, 44px) + env(safe-area-inset-top, 0px) + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: max-content;
+  max-width: min(92vw, 34rem);
+  pointer-events: none;
+}
+
+.w-feed-item {
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  border-left-width: 5px;
+  background: rgba(21, 19, 26, 0.96);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  transform: translateY(-140%);
+  transition:
+    transform 350ms cubic-bezier(0.2, 0.9, 0.3, 1.1),
+    opacity 350ms ease;
+}
+
+.w-feed-item.in {
+  opacity: 1;
+  transform: none;
+}
+
+.w-feed-item.in.out {
+  opacity: 0;
+  transform: translateY(-140%);
+  transition-timing-function: ease-in;
+}
+
+.w-feed-item.info {
+  border-left-color: var(--muted);
+}
+
+.w-feed-item.good {
+  border-left-color: var(--ok);
+}
+
+.w-feed-item.bad {
+  border-left-color: var(--warn);
+}
+
+.w-feed-item.save {
+  border-left-color: var(--accent);
+  background: rgba(60, 44, 8, 0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w-feed-item,
+  .w-feed-item.in.out {
+    transform: none;
+    transition: opacity 150ms ease;
+  }
 }

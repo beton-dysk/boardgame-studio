@@ -328,10 +328,14 @@ impl Names<'_> {
         }
     }
 
-    /// A public log entry. `n` is its position in the whole log.
+    /// A log entry as the engine view of the receiving seat has it (own
+    /// spots of other seats' misses are already redacted there). `n` is its
+    /// position in the whole log.
     fn event(&self, n: usize, event: &Event) -> Value {
         let keys = |w: [usize; 2]| [self.key(w[0]), self.key(w[1])];
         let spot = |r: SlotRef| json!({"stand": r.stand, "slot": r.slot});
+        // An own spot the engine view hides from this seat is `null`.
+        let maybe = |r: Option<SlotRef>| r.map(spot);
         let mut v = match *event {
             Event::Mark { actor, own, wire } => json!({
                 "type": "mark", "actor": actor, "own": spot(own), "wire": self.key(wire),
@@ -344,7 +348,7 @@ impl Names<'_> {
                 hit,
                 no_token,
             } => json!({
-                "type": "guess", "actor": actor, "target": spot(target), "own": spot(own),
+                "type": "guess", "actor": actor, "target": spot(target), "own": maybe(own),
                 "wire": wire.map(|w| self.key(w)), "hit": hit, "no_token": no_token,
             }),
             Event::SoloCut { actor, wire, count } => json!({
@@ -360,7 +364,7 @@ impl Names<'_> {
                 no_token,
             } => json!({
                 "type": "double_guess", "actor": actor, "target": spot(target),
-                "own": [spot(own[0]), spot(own[1])],
+                "own": [maybe(own[0]), maybe(own[1])],
                 "wires": wires.map(keys), "hit": hit, "cut": cut.map(|w| self.key(w)),
                 "no_token": no_token,
             }),
@@ -375,7 +379,7 @@ impl Names<'_> {
                 no_token,
             } => json!({
                 "type": "double_detector", "actor": actor, "a": spot(a), "b": spot(b),
-                "own": spot(own), "wire": wire.map(|w| self.key(w)), "hit": hit,
+                "own": maybe(own), "wire": wire.map(|w| self.key(w)), "hit": hit,
                 "cut": cut.map(spot), "no_token": no_token,
             }),
             Event::Announce { actor, own, wire } => json!({
@@ -687,5 +691,64 @@ impl Match for WireMatch {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The log entries of `seat`'s `state`.
+    fn log_of(m: &WireMatch, seat: PlayerId) -> Vec<Value> {
+        let state = &m.messages(seat)[0];
+        state["view"]["log"].as_array().expect("log").clone()
+    }
+
+    /// Plays setup marks until the first turn, then a guess that misses.
+    /// Returns the actor.
+    fn play_a_miss(m: &mut WireMatch) -> PlayerId {
+        loop {
+            let seat = m.game().active;
+            let legal = m.game().legal_actions(seat);
+            if m.game().marking {
+                let mark = legal
+                    .iter()
+                    .find(|a| matches!(a, Action::Mark { .. }))
+                    .expect("a mark");
+                let mv = m.names(&m.game().view(seat)).mv(*mark);
+                m.act(seat, &serde_json::to_value(mv).unwrap()).unwrap();
+                continue;
+            }
+            let wire_at = |r: SlotRef| m.game().stands[r.stand][r.slot].wire;
+            let miss = legal.iter().find(
+                |a| matches!(a, Action::Guess { target, own } if wire_at(*target) != wire_at(*own)),
+            );
+            let miss = *miss.expect("a missing guess exists");
+            let mv = m.names(&m.game().view(seat)).mv(miss);
+            m.act(seat, &serde_json::to_value(mv).unwrap()).unwrap();
+            return seat;
+        }
+    }
+
+    #[test]
+    fn a_missed_guess_hides_the_own_wire_spot_from_other_seats() {
+        let setup = parse_setup(None).unwrap();
+        let mut m = WireMatch::new(&setup, &[false, false, false], 7).unwrap();
+        let actor = play_a_miss(&mut m);
+        let miss = |log: Vec<Value>| {
+            log.into_iter()
+                .find(|e| e["type"] == "guess")
+                .expect("a guess event")
+        };
+        // The actor still sees the spot; everybody else gets `null` but the
+        // named value stays.
+        let own = miss(log_of(&m, actor));
+        assert_eq!(own["hit"], json!(false));
+        assert!(own["own"]["stand"].is_number(), "the actor sees it: {own}");
+        for seat in (0..3).filter(|&s| s != actor) {
+            let e = miss(log_of(&m, seat));
+            assert!(e["own"].is_null(), "seat {seat} must not get the spot: {e}");
+            assert_eq!(e["wire"], own["wire"], "the named value stays public");
+        }
     }
 }

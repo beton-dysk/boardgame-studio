@@ -22,6 +22,7 @@ import {
   type StateMsg,
   type WireStateMsg,
 } from './types';
+import { hideFeed } from './wire-feed';
 import { initialUi, renderWireTable, wireCreateForm, type WireTableCtx } from './wire-ui';
 import { missionName } from './games';
 import { equipmentName, type WireUi } from './wire';
@@ -238,6 +239,8 @@ function render(): void {
   const r = app.room;
   if (!r) root.append(homeView());
   else root.append(roomView(r));
+  // The play-by-play feed belongs to the wire table only.
+  if (!root.querySelector('main.table.wire')) hideFeed();
   window.scrollTo(0, scroll);
   const newHand = root.querySelector('.hand');
   if (newHand) newHand.scrollLeft = hand;
