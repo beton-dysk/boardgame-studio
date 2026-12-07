@@ -12,6 +12,7 @@
 mod civ;
 mod wire;
 
+use crate::cards::CardSource;
 use crate::protocol::{CreateRoom, ErrorCode, Sides};
 use crate::room::RoomError;
 use engine::PlayerId;
@@ -149,10 +150,18 @@ impl GameConfig {
     }
 
     /// Starts a game; `bots[seat]` tells which seats a bot plays. `seed` is
-    /// the room seed (a wire-coop room may fix its own).
-    pub fn start(&self, bots: &[bool], seed: u64) -> Result<Box<dyn Match>, RoomError> {
+    /// the room seed (a wire-coop room may fix its own). A `civ-draft` game
+    /// leases its building cards from `cards`.
+    pub fn start(
+        &self,
+        bots: &[bool],
+        seed: u64,
+        cards: &CardSource,
+    ) -> Result<Box<dyn Match>, RoomError> {
         Ok(match self {
-            GameConfig::CivDraft { sides } => Box::new(CivMatch::new(*sides, bots, seed)?),
+            GameConfig::CivDraft { sides } => {
+                Box::new(CivMatch::new(*sides, bots, seed, cards.lease())?)
+            }
             GameConfig::WireCoop(w) => Box::new(WireMatch::new(w, bots, seed)?),
         })
     }

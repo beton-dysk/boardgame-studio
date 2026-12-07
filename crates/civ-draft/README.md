@@ -125,6 +125,8 @@ Unknown fields are rejected, so leftovers of the old numeric format (`"resources
 
   `from-bundle` checks the bundle against the card-forge format and writes `cards.json` in the committed format: cards grouped by (`key`, `age`) in bundle order give the numeric ids, their copies give `min_players`, and `chain_to` maps back to numeric ids. Copies of a card must agree on everything but `players`. `to-bundle` followed by `from-bundle` reproduces `data/cards.json` byte for byte. Wonders are not part of the bundle yet.
 
+  The game server reads such a bundle at run time (`src/bundle.rs`, the same conversion in Rust; see `GET /api/cards` in `docs/protocol.md`). `tests/reload.rs` checks that the converted cards equal `data/cards.json`.
+
 - `data/wonders.json` is authored by hand.
 - `data/resources.json` is authored by hand.
 

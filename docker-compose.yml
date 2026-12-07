@@ -12,10 +12,14 @@ services:
       # The lab is on only when STUDIO_PASSWORD is set (GitHub Secret; previews: PREVIEW_STUDIO_PASSWORD).
       - LAB_PASSWORD=${STUDIO_PASSWORD:-}
       - LAB_DATA_DIR=/share/Container/stacks/ops/${APP_NAME}/lab
+      # Building cards published by card-forge; missing or invalid keeps the built-in ones.
+      - CARD_BUNDLE_FILE=/card-bundle/bundle.json
     mem_limit: 512m
     volumes:
       # Host-path same-path bind. The directory must exist, owned 1000:100 (see CLAUDE.md).
       - /share/Container/stacks/ops/${APP_NAME}/lab:/share/Container/stacks/ops/${APP_NAME}/lab
+      # The directory (not the file), so a replaced bundle is seen. It must exist, owned 1000:100.
+      - ${CARD_BUNDLE_DIR:-/share/Container/stacks/ops/card-forge/data/public/games/dziewiec-twarzy-grupy}:/card-bundle:ro
     networks:
       - infra_network
     labels:
