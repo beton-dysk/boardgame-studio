@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   CARDS,
+  activeCards,
+  card,
+  loadCards,
   costText,
   effectText,
   optionsText,
@@ -85,5 +88,24 @@ describe('text fallback', () => {
       free_build_used_age: 0,
     };
     expect(production(p)).toEqual(['Ru', 'Ka/Dr', 'Dr×2']);
+  });
+});
+
+describe('loadCards', () => {
+  const reply = (body: unknown, status = 200) => async () => new Response(JSON.stringify(body), { status });
+
+  it('takes the card definitions from the server', async () => {
+    const changed = CARDS.map((c) => (c.id === 0 ? { ...c, cost: { coin: 9 } } : c));
+    await loadCards(reply({ cards: changed }));
+    expect(card(0).cost).toEqual({ coin: 9 });
+  });
+
+  it('falls back to the bundled cards', async () => {
+    const offline = async () => Promise.reject(new Error('offline'));
+    for (const fetcher of [offline, reply({}, 500), reply({ cards: [] }), reply({ cards: [{ id: 5 }] })]) {
+      await loadCards(reply({ cards: CARDS.slice(0, 1) }));
+      await loadCards(fetcher);
+      expect(activeCards()).toBe(CARDS);
+    }
   });
 });

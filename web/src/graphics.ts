@@ -1,6 +1,6 @@
 // Cards, wonder boards and tokens: card-forge when available, else text.
 
-import { cfCard, DECK_CARDS, DECK_TOKENS, DECK_WONDERS, type Forge } from './cardforge';
+import { cfCard, type Forge } from './cardforge';
 import { card, CATEGORY_LABEL, costText, effectText, wonder } from './data';
 import { h } from './dom';
 import { romanAge, wonderCardId, type TokenStack } from './theme';
@@ -27,22 +27,22 @@ export function cardFallback(id: number): HTMLElement {
   );
 }
 
-/** A building card (deck '9tg'). */
+/** A building card (`cards` deck). */
 export function cardView(look: Look, id: number, className = 'card'): HTMLElement {
   return cfCard(
     look.forge,
-    { deck: DECK_CARDS, card: look.forge?.cardIndex.get(id)?.id, style: look.style, className },
+    { deck: look.forge?.decks.cards ?? '', card: look.forge?.cardIndex.get(id)?.id, style: look.style, className },
     () => cardFallback(id),
   );
 }
 
-/** A wonder board side (deck '9tg-wonders'). */
+/** A wonder board side (`wonders` deck). */
 export function wonderView(look: Look, wonderId: number, side: number, stagesBuilt: number): HTMLElement {
   const w = wonder(wonderId);
   const stages = w.sides[side].stages;
   return cfCard(
     look.forge,
-    { deck: DECK_WONDERS, card: wonderCardId(w, side), style: look.style, className: 'board' },
+    { deck: look.forge?.decks.wonders ?? '', card: wonderCardId(w, side), style: look.style, className: 'board' },
     () =>
       h(
         'div.fallback.wonder-fb',
@@ -69,14 +69,14 @@ const TOKEN_TEXT: Record<string, string> = {
   'defeat-1': '−1',
 };
 
-/** A row of token stacks (deck '9tg-tokens'), each with its count. */
+/** A row of token stacks (`tokens` deck), each with its count. */
 export function tokensView(look: Look, stacks: TokenStack[]): HTMLElement {
   return h(
     'div.tokens',
     stacks.map((s) =>
       h(
         'span.token-stack',
-        cfCard(look.forge, { deck: DECK_TOKENS, card: s.token, style: look.style, className: 'token' }, () =>
+        cfCard(look.forge, { deck: look.forge?.decks.tokens ?? '', card: s.token, style: look.style, className: 'token' }, () =>
           h(`span.token-fb.${s.token.split('-')[0]}`, TOKEN_TEXT[s.token] ?? s.token),
         ),
         s.count > 1 ? h('span.token-count', `×${s.count}`) : null,

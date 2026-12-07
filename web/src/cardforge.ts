@@ -3,17 +3,14 @@
 // photos is part of this repository; they only arrive at runtime. When
 // card-forge cannot be reached, every renderer falls back to plain text.
 
-import { CARDS } from './data';
-import { buildCardIndex, type DeckCard } from './theme';
+import { activeCards } from './data';
+import { buildCardIndex, chooseDecks, type DeckCard, type DeckSet } from './theme';
+import type { CardDef } from './types';
 
 /** card-forge site root, overridable at build time with VITE_CARD_FORGE_URL. */
 export const CARD_FORGE_URL = withSlash(
   (import.meta.env.VITE_CARD_FORGE_URL as string | undefined) || 'https://card-forge.osabosa.pl/',
 );
-
-export const DECK_CARDS = '9tg';
-export const DECK_WONDERS = '9tg-wonders';
-export const DECK_TOKENS = '9tg-tokens';
 
 const LOAD_TIMEOUT_MS = 10_000;
 
@@ -41,8 +38,9 @@ interface CfModule {
 export interface Forge {
   lib: CfLibrary;
   styles: { id: string; label: string }[];
-  /** Engine card id → deck card of '9tg'. */
-  cardIndex: Map<number, DeckCard>;
+  decks: DeckSet;
+  /** Engine card id → deck card of `decks.cards`, for the active card list. */
+  readonly cardIndex: Map<number, DeckCard>;
 }
 
 let loading: Promise<Forge | null> | null = null;
@@ -58,8 +56,22 @@ async function load(): Promise<Forge | null> {
       timeout(LOAD_TIMEOUT_MS),
     ])) as CfModule;
     const lib = await Promise.race([mod.loadLibrary({ base: CARD_FORGE_URL }), timeout<CfLibrary>(LOAD_TIMEOUT_MS)]);
-    const [cards] = await Promise.all([lib.deck(DECK_CARDS), lib.deck(DECK_WONDERS), lib.deck(DECK_TOKENS)]);
-    return { lib, styles: cards.styles, cardIndex: buildCardIndex(CARDS, cards.cards) };
+    const { decks, cards } = await chooseDecks((id) => lib.deck(id));
+    let indexed: CardDef[] | null = null;
+    let index = new Map<number, DeckCard>();
+    return {
+      lib,
+      decks,
+      styles: cards.styles,
+      get cardIndex() {
+        // Rebuilt when the server's card list replaces the active one.
+        if (indexed !== activeCards()) {
+          indexed = activeCards();
+          index = buildCardIndex(indexed, cards.cards);
+        }
+        return index;
+      },
+    };
   } catch (err) {
     console.warn('card-forge unavailable, using the text rendering', err);
     return null;

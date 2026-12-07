@@ -9,10 +9,12 @@ import './wire.css';
 import './lab.css';
 import { leaveLab, renderLab } from './lab';
 import { forge, type Forge } from './cardforge';
+import { loadCards } from './data';
 import { h } from './dom';
 import { DEFAULT_GAME, isGameId, roomGame, TABS, tabOf, wireGame, type GameTab } from './games';
 import { ApiError, createRoom, getRoom, listGames, loadToken, Session, type CreateRoomReq } from './net';
 import { renderTable, WIDE_QUERY, type TableCtx } from './table';
+import { resolveStyle } from './theme';
 import {
   isWireState,
   type GameId,
@@ -48,6 +50,8 @@ interface RoomState {
   /** A passing error shown as a toast. */
   notice: string | null;
   connected: boolean;
+  /** civ-draft: the server's card list, fetched once the game has started. */
+  cards: 'idle' | 'loading' | 'ready';
   /** civ-draft: the card shown in the choice sheet. */
   selected: number | null;
   /** wire-coop: the picks of the move being built. */
@@ -144,6 +148,7 @@ function enterRoom(code: string, name: string | null): void {
     fatal: null,
     notice: null,
     connected: false,
+    cards: 'idle',
     selected: null,
     ui: initialUi(),
   };
@@ -207,6 +212,14 @@ function onMessage(r: RoomState, msg: ServerMsg): void {
         r.ui = initialUi();
       }
       r.state = msg;
+      // The server only changes its cards when a game starts, so once per room is enough.
+      if (!isWireState(msg) && r.cards === 'idle') {
+        r.cards = 'loading';
+        void loadCards().then(() => {
+          r.cards = 'ready';
+          if (app.room === r) render();
+        });
+      }
       break;
     case 'game_over':
       // wire-coop reads its end from `view.outcome`; this is the civ-draft scores.
@@ -561,6 +574,8 @@ function roomView(r: RoomState): HTMLElement {
     // Like civ-draft, the Kable table fills the screen on wide screens (no page scroll).
     page.classList.add('table-mode');
     page.append(header(title, dot, 'wire-coop'), renderWireTable(wireTableCtx(r, r.state)));
+  } else if (r.cards !== 'ready') {
+    page.append(header(`Pokój ${r.code}`, dot), h('main.card-box.center', h('p', 'Wczytywanie kart…')));
   } else {
     const ctx: TableCtx = {
       look: { forge: app.forge, style: app.style || app.forge?.styles[0]?.id || '' },
@@ -699,7 +714,7 @@ function lobbyView(r: RoomState): HTMLElement {
 loadGames();
 forge().then((f) => {
   app.forge = f;
-  if (f && !f.styles.some((s) => s.id === app.style)) app.style = f.styles[0]?.id ?? '';
+  if (f) app.style = resolveStyle(app.style, f.styles);
   render();
 });
 
