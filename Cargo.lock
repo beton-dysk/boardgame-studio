@@ -834,6 +834,7 @@ name = "wire-coop"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "lab",
  "serde",
  "serde_json",
 ]

@@ -72,6 +72,17 @@ pub fn agents(kind: AgentKind, players: usize, seed: u64) -> Vec<Box<dyn Agent<W
         .collect()
 }
 
+/// Upper bound of the decision steps of a game. Every main action cuts a
+/// wire or costs a failure, and free actions are limited by the card uses, one
+/// announcement and one setup mark per seat: the bound is never reached.
+pub fn step_bound(game: &WireCoop, players: usize) -> usize {
+    4 * game.wires.iter().map(|t| t.copies as usize).sum::<usize>()
+        + 4 * game.failure_limit as usize
+        + game.uses_left.iter().sum::<u32>() as usize
+        + 2 * players
+        + 16
+}
+
 /// Plays one game to the end.
 pub fn run_game(
     config: &Config,
@@ -81,14 +92,7 @@ pub fn run_game(
 ) -> Result<GameRecord, String> {
     let mut game = WireCoop::new_game(config, players, seed).map_err(|e| e.to_string())?;
     let mut seats = agents(kind, players, seed);
-    // Every main action cuts a wire or costs a failure, and free actions are
-    // limited by the card uses, one announcement and one setup mark per seat:
-    // this bound is never reached.
-    let max_steps = 4 * game.wires.iter().map(|t| t.copies as usize).sum::<usize>()
-        + 4 * game.failure_limit as usize
-        + game.uses_left.iter().sum::<u32>() as usize
-        + 2 * players
-        + 16;
+    let max_steps = step_bound(&game, players);
     play(&mut game, &mut seats, max_steps).map_err(|e| e.to_string())?;
     let (won, cause) = match game.outcome {
         Some(Outcome::Won) => (true, None),
