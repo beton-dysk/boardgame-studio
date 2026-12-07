@@ -123,7 +123,7 @@ export interface StandModel {
 }
 
 /** One model per stand, in stand order, from the receiving seat's view. */
-export function buildStands(view: WireView, name: (seat: number) => string): StandModel[] {
+export function buildStands(view: WireView, name: (seat: number) => string, spectator = false): StandModel[] {
   return view.stands.map((row, stand) => {
     const seat = view.owners[stand];
     const mine = seat === view.player;
@@ -135,7 +135,7 @@ export function buildStands(view: WireView, name: (seat: number) => string): Sta
       return { stand, slot, state: s.state, wire, mine, secret, peeked: secret && !mine, mark: markOf(s, mine) };
     });
     const part = count > 1 ? ` ${index}/${count}` : '';
-    const title = mine ? `Twój stojak${part}` : count > 1 ? `${name(seat)} · stojak${part}` : name(seat);
+    const title = mine && !spectator ? `Twój stojak${part}` : count > 1 ? `${name(seat)} · stojak${part}` : name(seat);
     return {
       stand,
       seat,
