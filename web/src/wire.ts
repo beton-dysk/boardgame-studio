@@ -9,6 +9,7 @@ import type {
   WireEquipment,
   WireHelper,
   WireKey,
+  WireAbility,
   WireLogEvent,
   WireMark,
   WireMove,
@@ -566,8 +567,38 @@ export function logText(ev: WireLogEvent, ctx: TextCtx): string {
       return `${actor} ${did(ctx, ev.actor, 'zadeklarował')} niebezpieczny kabel: ${wireOf(ctx, ev.target)} – ${ev.hit ? 'trafienie' : 'pudło'}${noToken(ev.hit, ev.no_token)}`;
     case 'mine':
       return `${actor} ${did(ctx, ev.actor, 'wskazał')} zaminowany ${wireOf(ctx, ev.target)}: ${wireText(ev.wire)} – wybuch, 2 porażki`;
+    case 'roll':
+      return `Kości: ${ev.dice[0]} + ${ev.dice[1]} – do przecięcia ${ev.value}`;
+    case 'pass':
+      return `${actor} ${did(ctx, ev.actor, 'spasował')}`;
+    case 'no_taker':
+      return `Nikt nie podjął się wartości ${ev.value} – porażka`;
+    case 'bet':
+      return `${actor} ${did(ctx, ev.actor, 'podwoił')} stawkę`;
+    case 'free_guess':
+      return `${actor} ${did(ctx, ev.actor, 'wykorzystał')} darmowy strzał`;
+    case 'free_token':
+      return `${actor} ${did(ctx, ev.actor, 'położył')} darmowy żeton na ${ownOf(ctx, ev.own)}: ${wireText(ev.wire)}`;
+    case 'fuse':
+      return 'Lont: runda bez cięcia – porażka';
+    case 'ability':
+      return `Zdarzenie (${ev.trigger === 'miss' ? 'pudło' : 'zamknięta wartość'}, ${actor}): ${ABILITY_TEXT[ev.ability]}${ev.target ? ` – ${wireOf(ctx, ev.target)}` : ''}`;
+    case 'crossed':
+      return `Zamieniły się miejscami: ${spotText(ctx, ev.a)} ↔ ${spotText(ctx, ev.b)}`;
+    case 'stand_swap':
+      return `Gracze zamienili się stojakami ${ev.a + 1} i ${ev.b + 1}`;
   }
 }
+
+export const ABILITY_TEXT: Record<WireAbility, string> = {
+  peek: 'podejrzenie kabla',
+  free_guess: 'darmowy strzał',
+  extra_life: 'porażka cofnięta',
+  free_token: 'darmowy żeton',
+  lose_life: 'dodatkowa porażka',
+  swap_adjacent: 'zamiana sąsiednich kabli',
+  swap_stands: 'zamiana stojaków',
+};
 
 export const CAUSE_TEXT: Record<WireCause, string> = {
   failure_limit: 'Licznik porażek osiągnął limit.',

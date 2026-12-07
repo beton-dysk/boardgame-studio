@@ -76,11 +76,17 @@ pub fn agents(kind: AgentKind, players: usize, seed: u64) -> Vec<Box<dyn Agent<W
 /// wire or costs a failure, and free actions are limited by the card uses, one
 /// announcement and one setup mark per seat: the bound is never reached.
 pub fn step_bound(game: &WireCoop, players: usize) -> usize {
-    4 * game.wires.iter().map(|t| t.copies as usize).sum::<usize>()
+    let bound = 4 * game.wires.iter().map(|t| t.copies as usize).sum::<usize>()
         + 4 * game.failure_limit as usize
         + game.uses_left.iter().sum::<u32>() as usize
         + 2 * players
-        + 16
+        + 16;
+    if game.rules.has_modules() {
+        // Passes, free guesses and lives that come back add steps.
+        8 * (players + 1) * bound
+    } else {
+        bound
+    }
 }
 
 /// Plays one game to the end.
@@ -158,6 +164,9 @@ pub struct Summary {
     /// Id of the mission's goal, if it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// The turn rules and event lists of the mission, if any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
     pub seed: u64,
     pub games: u64,
     pub wins: u64,
@@ -210,6 +219,7 @@ pub fn summarize(
         agent,
         equipment: Vec::new(),
         goal: None,
+        rules: Vec::new(),
         seed,
         games,
         wins,
@@ -239,7 +249,8 @@ pub fn simulate(
 }
 
 impl Summary {
-    /// Records the equipment and the goal of `config` in the summary.
+    /// Records the equipment, the goal and the turn rules of `config` in the
+    /// summary.
     pub fn with_config(mut self, config: &Config) -> Summary {
         self.equipment = config.equipment.iter().map(|c| c.id.clone()).collect();
         self.goal = config
@@ -248,6 +259,7 @@ impl Summary {
             .goal
             .as_ref()
             .map(|g| g.id().to_string());
+        self.rules = config.mission.rules.modules();
         self
     }
 }
@@ -260,9 +272,13 @@ pub fn compare_players(mission: &Mission) -> std::ops::RangeInclusive<usize> {
 /// A plain-text table of summaries: mission, players, win rate, 95%
 /// confidence interval, average failures and turns.
 pub fn format_table(rows: &[Summary]) -> String {
-    let name = |r: &Summary| match &r.goal {
-        Some(goal) => format!("{} [{goal}]", r.mission),
-        None => r.mission.clone(),
+    let name = |r: &Summary| {
+        let tags: Vec<&str> = r.goal.iter().chain(&r.rules).map(String::as_str).collect();
+        if tags.is_empty() {
+            r.mission.clone()
+        } else {
+            format!("{} [{}]", r.mission, tags.join(", "))
+        }
     };
     let width = rows
         .iter()
@@ -315,6 +331,10 @@ pub fn to_csv(rows: &[Summary]) -> String {
     if goals {
         out.push_str(",goal");
     }
+    let modules = rows.iter().any(|r| !r.rules.is_empty());
+    if modules {
+        out.push_str(",rules");
+    }
     out.push('\n');
     for r in rows {
         out.push_str(&format!(
@@ -337,6 +357,9 @@ pub fn to_csv(rows: &[Summary]) -> String {
         }
         if goals {
             out.push_str(&format!(",{}", r.goal.as_deref().unwrap_or("")));
+        }
+        if modules {
+            out.push_str(&format!(",{}", csv_field(&r.rules.join(";"))));
         }
         out.push('\n');
     }

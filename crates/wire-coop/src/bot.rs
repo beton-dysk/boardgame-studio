@@ -42,6 +42,13 @@
 //! - `vip` cuts wires of the chosen seat first, `core` keeps them for later,
 //! - `minefields`: stays away from likely mines and announces own mined wires,
 //! - `collector`: cuts values that have no pair yet.
+//!
+//! The turn rules and events add moves around the same decisions (without
+//! them the bot is unchanged): it uses a free token like an announcement and a
+//! free guess when it cannot end the game; it takes the die when the guess is
+//! at least [`DIE_TAKE`] likely (any safe chance as the last seat asked); it
+//! doubles a guess that is almost sure when a life can come back; as the
+//! holder of the bomb it solo-cuts or passes.
 
 pub use engine::RandomAgent;
 
@@ -69,6 +76,12 @@ const DECLARE_FORGIVING: f64 = 0.7;
 const MINE_LIMIT: f64 = 0.15;
 /// [`HAZARD_WEIGHT`] of the goal `red_hunt`.
 const RED_HUNT_WEIGHT: f64 = 6.0;
+/// Score from which the bot takes the die although others are still asked.
+pub const DIE_TAKE: f64 = 0.5;
+/// Chance from which an unproven guess is doubled.
+const BET_CHANCE: f64 = 0.8;
+/// Highest risk of a game-ending wire for a free guess.
+const FREE_HAZARD_LIMIT: f64 = 0.02;
 
 /// Deduction bot: constraint propagation plus sampled probabilities.
 #[derive(Clone, Debug)]
@@ -151,11 +164,11 @@ impl DeductionAgent {
         best.map(|(_, a)| a).unwrap_or_else(|| self.random(legal))
     }
 
-    /// The announcement to make now, if one is worth it.
+    /// The announcement (or free token) to make now, if one is worth it.
     fn announce(view: &View, legal: &[Action]) -> Option<Action> {
         let mut best: Option<(f64, Action)> = None;
         for &action in legal {
-            let Action::Announce { own } = action else {
+            let (Action::Announce { own } | Action::FreeToken { own }) = action else {
                 continue;
             };
             let Some(wire) = view.stands[own.stand][own.slot].wire else {
@@ -251,6 +264,157 @@ impl Agent<WireCoop> for DeductionAgent {
         if view.marking {
             return self.mark(view, legal);
         }
+        if view.rules.has_modules() {
+            return self.choose_modules(view, legal);
+        }
+        self.choose_turn(view, legal)
+    }
+}
+
+/// A move that points at wires, with its sampled odds.
+#[derive(Clone, Copy, Debug)]
+struct Rated {
+    action: Action,
+    hit: f64,
+    proven: bool,
+    /// Chance that the wire pointed at ends the game.
+    hazard: f64,
+    /// `hit` minus the risk of a game-ending or mined wire.
+    score: f64,
+}
+
+impl DeductionAgent {
+    /// The odds of the guesses, free guesses and detectors among `actions`.
+    fn rate(&mut self, view: &View, actions: &[Action]) -> Vec<Rated> {
+        let k = Knowledge::new(view);
+        if !k.consistent {
+            return Vec::new();
+        }
+        let chances = Chances {
+            k: &k,
+            sample: self.sample(&k),
+        };
+        let hazards = type_mask(view, |t| view.wires[t].ends_game_on_cut);
+        let mines = type_mask(view, |t| is_mined(&view.rules, &view.wires, t));
+        let mut out = Vec::new();
+        for &action in actions {
+            let (target, hit, proven) = match action {
+                Action::Guess { target, own } | Action::FreeGuess { target, own } => {
+                    let (hit, proven) = chances.of(target, 1u128 << own_wire(view, own));
+                    (target, hit, proven)
+                }
+                Action::DoubleDetector { a, b, own } => {
+                    let mask = 1u128 << own_wire(view, own);
+                    let (x, y) = (chances.of(a, mask), chances.of(b, mask));
+                    (a, 1.0 - (1.0 - x.0) * (1.0 - y.0), x.1 || y.1)
+                }
+                _ => continue,
+            };
+            let hazard = chances.of(target, hazards).0;
+            let mine = chances.of(target, mines).0;
+            let score = hit - HAZARD_WEIGHT * hazard - MINE_WEIGHT * mine + self.noise();
+            out.push(Rated {
+                action,
+                hit,
+                proven,
+                hazard,
+                score,
+            });
+        }
+        out
+    }
+
+    /// The best of `rated`: proven first (a plain guess before the one-use
+    /// detector), then by score.
+    fn best(rated: &[Rated]) -> Option<Rated> {
+        let rank = |r: &Rated| {
+            let plain = !matches!(r.action, Action::DoubleDetector { .. });
+            (r.proven, r.proven && plain)
+        };
+        rated
+            .iter()
+            .copied()
+            .max_by(|a, b| rank(a).cmp(&rank(b)).then(a.score.total_cmp(&b.score)))
+    }
+
+    /// The decision of a game with turn rules or events: see the module docs.
+    fn choose_modules(&mut self, view: &View, legal: &[Action]) -> Action {
+        let only = |keep: fn(&Action) -> bool| -> Vec<Action> {
+            legal.iter().copied().filter(keep).collect()
+        };
+        let tokens = only(|a| matches!(a, Action::FreeToken { .. }));
+        if let Some(action) = Self::announce(view, &tokens) {
+            return action;
+        }
+        let free = only(|a| matches!(a, Action::FreeGuess { .. }));
+        if !free.is_empty() {
+            let rated = self.rate(view, &free);
+            if let Some(r) = Self::best(&rated) {
+                if r.proven || (r.hit > 0.0 && r.hazard <= FREE_HAZARD_LIMIT) {
+                    return r.action;
+                }
+            }
+        }
+        let core = only(|a| {
+            !matches!(
+                a,
+                Action::BetGuess { .. }
+                    | Action::Pass
+                    | Action::FreeGuess { .. }
+                    | Action::FreeToken { .. }
+            )
+        });
+        let solo = core
+            .iter()
+            .copied()
+            .find(|a| matches!(a, Action::SoloCut { .. }));
+        if view.modules.die.is_some() {
+            if let Some(action) = solo.or_else(|| Self::announce(view, &core)) {
+                return action;
+            }
+            let rated = self.rate(view, &core);
+            let last = !(view.player + 1..view.players).any(|p| {
+                view.stands.iter().enumerate().any(|(st, row)| {
+                    view.owners[st] == p && row.iter().any(|s| s.state != SlotState::Cut)
+                })
+            });
+            let wanted = if last { 0.0 } else { DIE_TAKE };
+            return match Self::best(&rated) {
+                Some(r) if r.proven || r.score > wanted => r.action,
+                _ => Action::Pass,
+            };
+        }
+        if view.modules.bomb == Some(view.player) && legal.contains(&Action::Pass) {
+            return solo
+                .or_else(|| Self::announce(view, &core))
+                .unwrap_or(Action::Pass);
+        }
+        if core.is_empty() {
+            return self.random(legal);
+        }
+        let action = self.choose_turn(view, &core);
+        self.maybe_bet(view, legal, action)
+    }
+
+    /// The same guess doubled, when that is worth it.
+    fn maybe_bet(&mut self, view: &View, legal: &[Action], action: Action) -> Action {
+        let Action::Guess { target, own } = action else {
+            return action;
+        };
+        let double = Action::BetGuess { target, own };
+        // A hit only helps when a life is gone.
+        if view.failures == 0 || !legal.contains(&double) {
+            return action;
+        }
+        let safe = view.failures + 2 < view.failure_limit;
+        match self.rate(view, &[action]).first() {
+            Some(r) if r.proven || (safe && r.hit >= BET_CHANCE && r.hazard == 0.0) => double,
+            _ => action,
+        }
+    }
+
+    /// The decision of a turn without turn rules or events.
+    fn choose_turn(&mut self, view: &View, legal: &[Action]) -> Action {
         if let Some(goal) = &view.rules.goal {
             return self.choose_goal(view, legal, goal);
         }

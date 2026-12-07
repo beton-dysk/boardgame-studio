@@ -237,7 +237,8 @@ pub struct Mission {
     #[serde(default)]
     pub setup: SetupDef,
     /// Rule options (`hidden_tokens`, `sequence`, `turn_limit`, `no_solo_cut`,
-    /// `communication`, `setup_marks`, `helpers`, `mark_value`).
+    /// `communication`, `setup_marks`, `helpers`, `mark_value`, `goal`,
+    /// `value_die`, `bet`, `fuse`, `bomb_in_hand`, `events`).
     #[serde(default)]
     pub rules: RulesDef,
 }
@@ -326,6 +327,92 @@ pub struct RulesDef {
     /// Optional goal that replaces the default win condition (default: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalDef>,
+    /// Turns are driven by a 2d6 roll that picks the value to cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub value_die: bool,
+    /// A guess may be doubled: a hit gives a life back, a miss costs two.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bet: bool,
+    /// A round without any cut costs a life.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fuse: bool,
+    /// One seat holds a bomb token and may not guess; it moves on every cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bomb_in_hand: bool,
+    /// Random abilities drawn when a value is closed or a guess misses.
+    #[serde(default, skip_serializing_if = "EventsDef::is_empty")]
+    pub events: EventsDef,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// An ability that an event may draw (`rules.events`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ability {
+    /// The actor secretly sees a random face-down wire of another seat.
+    Peek,
+    /// The actor gets one guess that costs nothing and does not end the turn.
+    FreeGuess,
+    /// A life comes back (never above the mission limit).
+    ExtraLife,
+    /// The actor may put an info token on one own wire.
+    FreeToken,
+    /// A life is lost.
+    LoseLife,
+    /// Two adjacent face-down, unmarked wires of a stand change places.
+    SwapAdjacent,
+    /// Two players swap one stand each.
+    SwapStands,
+}
+
+impl Ability {
+    pub const ALL: [Ability; 7] = [
+        Ability::Peek,
+        Ability::FreeGuess,
+        Ability::ExtraLife,
+        Ability::FreeToken,
+        Ability::LoseLife,
+        Ability::SwapAdjacent,
+        Ability::SwapStands,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Ability::Peek => "peek",
+            Ability::FreeGuess => "free_guess",
+            Ability::ExtraLife => "extra_life",
+            Ability::FreeToken => "free_token",
+            Ability::LoseLife => "lose_life",
+            Ability::SwapAdjacent => "swap_adjacent",
+            Ability::SwapStands => "swap_stands",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Ability> {
+        Ability::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+/// The ability lists of `rules.events`. An empty list switches its trigger
+/// off; an ability listed twice is drawn twice as often.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventsDef {
+    /// Drawn for every value whose last wire is cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_value_closed: Vec<Ability>,
+    /// Drawn after every missed guess.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_miss: Vec<Ability>,
+}
+
+impl EventsDef {
+    pub fn is_empty(&self) -> bool {
+        self.on_value_closed.is_empty() && self.on_miss.is_empty()
+    }
 }
 
 /// Goal of a mission (`rules.goal`, tagged by `type`). It replaces the default
@@ -457,7 +544,52 @@ impl Default for RulesDef {
             helpers: true,
             mark_value: MarkValue::Exact,
             goal: None,
+            value_die: false,
+            bet: false,
+            fuse: false,
+            bomb_in_hand: false,
+            events: EventsDef::default(),
         }
+    }
+}
+
+impl RulesDef {
+    /// Ids of the switchable turn rules (lab scenarios and `wire-sim
+    /// --rules`).
+    pub const TURN_RULES: [&'static str; 4] = ["value_die", "bet", "fuse", "bomb_in_hand"];
+
+    /// Switches the turn rule with this id on. False for an unknown id.
+    pub fn enable(&mut self, id: &str) -> bool {
+        match id {
+            "value_die" => self.value_die = true,
+            "bet" => self.bet = true,
+            "fuse" => self.fuse = true,
+            "bomb_in_hand" => self.bomb_in_hand = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The turn rules and event lists that are on, as short texts (for the
+    /// simulator output).
+    pub fn modules(&self) -> Vec<String> {
+        let on = [self.value_die, self.bet, self.fuse, self.bomb_in_hand];
+        let mut out: Vec<String> = Self::TURN_RULES
+            .iter()
+            .zip(on)
+            .filter(|(_, on)| *on)
+            .map(|(id, _)| id.to_string())
+            .collect();
+        for (name, list) in [
+            ("on_value_closed", &self.events.on_value_closed),
+            ("on_miss", &self.events.on_miss),
+        ] {
+            if !list.is_empty() {
+                let ids: Vec<&str> = list.iter().map(|a| a.id()).collect();
+                out.push(format!("{name}={}", ids.join("+")));
+            }
+        }
+        out
     }
 }
 
