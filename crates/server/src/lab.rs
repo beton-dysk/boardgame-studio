@@ -14,6 +14,8 @@
 //!   cookie from the login. Comparisons are constant-time and failed
 //!   attempts are rate limited.
 
+use crate::cards::CardSource;
+use crate::games::CIV_DRAFT;
 use crate::{lock, AppState};
 use ::lab::stats::InterestKind;
 use ::lab::{GameLab, GameRecord, Scenario, Schema, Summary};
@@ -183,6 +185,7 @@ struct LabInner {
     wake: Condvar,
     gate: Mutex<Gate>,
     replays: tokio::sync::Semaphore,
+    cards: CardSource,
 }
 
 /// Stops the worker thread when the last clone of [`Lab`] goes away.
@@ -243,7 +246,8 @@ fn read_run(dir: &FsPath, id: &str) -> Result<StoredRun, String> {
 
 impl Lab {
     /// Opens the data directory, loads the stored runs and starts the worker.
-    pub fn new(settings: LabSettings) -> Result<Lab, String> {
+    /// `civ-draft` games are played with the cards of `cards`.
+    pub fn new(settings: LabSettings, cards: CardSource) -> Result<Lab, String> {
         if settings.password.is_empty() {
             return Err("LAB_PASSWORD is empty".into());
         }
@@ -258,6 +262,7 @@ impl Lab {
             wake: Condvar::new(),
             gate: Mutex::new(Gate::default()),
             replays: tokio::sync::Semaphore::new(MAX_REPLAYS),
+            cards,
         });
         inner.prune();
         let worker = inner.clone();
@@ -439,6 +444,11 @@ impl LabInner {
         self.games.iter().find(|g| g.id() == id).map(|g| &**g)
     }
 
+    /// Keeps the building cards unchanged while `civ-draft` games are played.
+    fn lease_cards(&self, game: &str) -> Option<civ_draft::data::CardsLease> {
+        (game == CIV_DRAFT).then(|| self.cards.lease())
+    }
+
     /// Worker thread: runs queued jobs one after another.
     fn work(&self) {
         loop {
@@ -473,7 +483,9 @@ impl LabInner {
             self.finish(id, RunStatus::Failed, Some("unknown game".into()), Vec::new());
             return;
         };
+        let lease = self.lease_cards(&scenario.game);
         let records = simulate(game, &scenario, self.settings.threads, &control);
+        drop(lease);
         // A cancel that arrives after the last game does not change the run.
         let status = if control.cancel.load(Ordering::Relaxed)
             && (records.len() as u64) < scenario.games
@@ -1055,7 +1067,9 @@ async fn game_log(
             .inner
             .game(&info.scenario.game)
             .ok_or_else(|| LabError::internal("game is not registered any more"))?;
+        let lease = work.inner.lease_cards(&info.scenario.game);
         let replay = play(game, &info.scenario, stored.index, true);
+        drop(lease);
         let mut plain = replay.clone();
         plain.trace = None;
         let matches_stored = &plain == stored;

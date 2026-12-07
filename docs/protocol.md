@@ -63,6 +63,19 @@ Lists the games a room can be created for, with their display names (Polish, for
 
 (The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) An equipment card has a `number` and an optional `unlock` condition (`null` when it is usable from the start): `{"cut": {"value": 1, "count": 2}}` means the card can be used once at least two wires of the number 1 are cut. For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated. A mission's `title` and `card` (`front` and `back`, the mission card) and a helper's `name` and `description` are Polish user-facing texts.
 
+### `GET /api/cards`
+
+The `civ-draft` building cards the server currently plays with:
+
+```json
+{"cards": [{"id": 0, "key": "...", "age": 1, "min_players": [3], "category": "raw",
+            "cost": {"coin": 1}, "chain_to": [], "effects": [{"type": "points", "points": 3}]}]}
+```
+
+`cards` has the format of `crates/civ-draft/data/cards.json`: resources and science symbols by name, `id` equal to the list index. The card ids of `state` and of the moves refer to this list.
+
+The list is the built-in `cards.json` unless the server has a card-forge bundle (`CARD_BUNDLE_FILE`, format `card-forge-game/1`, element `buildings`; names, art and texts are ignored). The server reads a changed bundle at startup and then only when a game starts (a room, a lab run or a lab replay) while no other `civ-draft` game is in progress, so the cards never change during a game. An unfinished game blocks the reload until it ends or its room expires (`ROOM_IDLE_HOURS`). A missing or invalid bundle (including one whose cards cannot be dealt to 3-7 players) keeps the current cards, and the server logs why. The list may therefore differ between games: fetch it again when a game starts.
+
 ### `POST /api/rooms`
 
 Creates a room in the lobby.
@@ -611,3 +624,4 @@ Errors: `not_your_turn` when another seat is active (also while a bot is), `ille
 | `ROOM_IDLE_HOURS` | `6` | Idle rooms are removed after this time. |
 | `MAX_ROOMS` | `500` | Most rooms at the same time. |
 | `BOT_DELAY_MS` | `2500` | Pause before each bot move in `wire-coop` rooms, so humans can follow (`civ-draft` bots answer at once). `0` plays bots at once. |
+| `CARD_BUNDLE_FILE` | unset (compose: `/card-bundle/bundle.json`) | card-forge bundle with the `civ-draft` building cards, see [`GET /api/cards`](#get-apicards). Unset keeps the built-in cards. Compose mounts the host directory `CARD_BUNDLE_DIR` (default: where card-forge publishes the game) read-only at `/card-bundle`. |

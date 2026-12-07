@@ -1,4 +1,6 @@
 // The engine's rules data, bundled at build time from crates/civ-draft/data.
+// The building cards are replaced by the server's list (`GET /api/cards`),
+// since the rules can change at runtime; the bundled ones are the fallback.
 // Only ids and the English keys: names, icons and art come from card-forge.
 
 import cardsJson from '../../crates/civ-draft/data/cards.json';
@@ -22,8 +24,38 @@ export const REGISTRY = resourcesJson as unknown as ResourceRegistry;
 /** Resource names in registry order (the currency included). */
 export const RESOURCE_KEYS: ResourceKey[] = Object.keys(REGISTRY.resources);
 
+let active = CARDS;
+
+/** The card list that card ids refer to. */
+export function activeCards(): CardDef[] {
+  return active;
+}
+
+/** `id` equals the list index, as `card()` requires. */
+function isCardList(list: unknown): list is CardDef[] {
+  return (
+    Array.isArray(list) &&
+    list.length > 0 &&
+    list.every((c: Partial<CardDef> | null, i) => c?.id === i && typeof c.key === 'string' && Array.isArray(c.effects))
+  );
+}
+
+/** Make the server's cards active; the bundled ones when it cannot give them. */
+export async function loadCards(fetcher: typeof fetch = fetch, timeoutMs = 5000): Promise<void> {
+  try {
+    const res = await fetcher('/api/cards', { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { cards } = (await res.json()) as { cards?: unknown };
+    if (!isCardList(cards)) throw new Error('unexpected card list');
+    active = cards;
+  } catch (err) {
+    console.warn('GET /api/cards failed, using the bundled cards', err);
+    active = CARDS;
+  }
+}
+
 export function card(id: number): CardDef {
-  const c = CARDS[id];
+  const c = active[id];
   if (!c || c.id !== id) throw new Error(`unknown card ${id}`);
   return c;
 }

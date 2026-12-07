@@ -7,6 +7,7 @@
 //! chosen, and sends each seat only its own view. Games plug in through the
 //! adapters of [`games`]. See `docs/protocol.md`.
 
+pub mod cards;
 pub mod games;
 pub mod lab;
 pub mod protocol;
@@ -18,6 +19,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use cards::CardSource;
 use protocol::{CreateRoom, ErrorCode, RoomInfo};
 use rand::Rng as _;
 use room::{Room, RoomEnv, RoomError};
@@ -53,6 +55,9 @@ pub struct Settings {
     pub bot_delay: Duration,
     /// Simulation lab (`/api/lab`). `None` disables it: every lab path is 404.
     pub lab: Option<lab::LabSettings>,
+    /// card-forge bundle with the `civ-draft` building cards (see [`cards`]).
+    /// `None` keeps the built-in cards.
+    pub card_bundle: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -63,6 +68,7 @@ impl Default for Settings {
             static_dir: None,
             bot_delay: Duration::from_millis(2500),
             lab: None,
+            card_bundle: None,
         }
     }
 }
@@ -72,6 +78,7 @@ struct Inner {
     rooms: Mutex<HashMap<String, Arc<Mutex<Room>>>>,
     next_conn: AtomicU64,
     lab: Option<lab::Lab>,
+    cards: CardSource,
 }
 
 /// Shared server state.
@@ -80,15 +87,22 @@ pub struct AppState(Arc<Inner>);
 
 impl AppState {
     pub fn new(settings: Settings) -> Self {
-        let lab = settings.lab.clone().and_then(|l| match lab::Lab::new(l) {
-            Ok(lab) => Some(lab),
-            Err(e) => {
-                eprintln!("lab disabled: {e}");
-                None
-            }
-        });
+        let cards = CardSource::new(settings.card_bundle.clone());
+        // Load the bundle now, so `/api/cards` shows it before the first game.
+        drop(cards.lease());
+        let lab = settings
+            .lab
+            .clone()
+            .and_then(|l| match lab::Lab::new(l, cards.clone()) {
+                Ok(lab) => Some(lab),
+                Err(e) => {
+                    eprintln!("lab disabled: {e}");
+                    None
+                }
+            });
         AppState(Arc::new(Inner {
             lab,
+            cards,
             settings,
             rooms: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
@@ -129,10 +143,12 @@ impl AppState {
         };
         let seed = rng.random();
         let bot_delay = self.0.settings.bot_delay;
+        let cards = self.0.cards.clone();
         let room = Arc::new_cyclic(|me| {
             let env = RoomEnv {
                 bot_delay,
                 me: me.clone(),
+                cards,
             };
             Mutex::new(Room::new(code.clone(), req, config, seed, env))
         });
@@ -193,6 +209,11 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
+/// The active `civ-draft` building cards, in the `cards.json` shape.
+async fn cards_list() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "cards": civ_draft::data::cards_value() }))
+}
+
 async fn games() -> Json<serde_json::Value> {
     Json(games::list())
 }
@@ -232,6 +253,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/games", get(games))
+        .route("/cards", get(cards_list))
         .route("/rooms", post(create_room))
         .route("/rooms/{code}", get(room_info))
         .route("/ws", get(ws_upgrade))

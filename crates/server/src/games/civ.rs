@@ -3,10 +3,15 @@
 //! The wire format is the original one (`docs/protocol.md`): `state` with
 //! `view`, `legal`, `waiting`, `chosen`, and `game_over` with score
 //! breakdowns.
+//!
+//! A match holds a [`CardsLease`] until its game is over, so the building
+//! cards cannot change under it. The final scores are kept from that moment:
+//! a finished game no longer depends on the cards.
 
 use super::Match;
 use crate::protocol::{ErrorCode, LegalMove, Move, ServerMsg, Sides, StateMsg};
 use crate::room::RoomError;
+use civ_draft::data::CardsLease;
 use civ_draft::game::{MAX_PLAYERS, MIN_PLAYERS};
 use civ_draft::{Action, CivDraft, Config, HeuristicAgent};
 use engine::{Agent, Game, PlayerId};
@@ -25,10 +30,19 @@ pub struct CivMatch {
     pending: Vec<Option<Action>>,
     bots: Vec<Option<HeuristicAgent>>,
     step: u64,
+    /// Held while the game runs.
+    cards: Option<CardsLease>,
+    /// The `game_over` message, once the game ended.
+    over: Option<Value>,
 }
 
 impl CivMatch {
-    pub fn new(sides: Sides, bots: &[bool], seed: u64) -> Result<Self, RoomError> {
+    pub fn new(
+        sides: Sides,
+        bots: &[bool],
+        seed: u64,
+        cards: CardsLease,
+    ) -> Result<Self, RoomError> {
         let config = Config {
             sides: sides.into(),
         };
@@ -46,6 +60,8 @@ impl CivMatch {
             pending: vec![None; bots.len()],
             bots: agents,
             step: 0,
+            cards: Some(cards),
+            over: None,
         };
         m.run_bots();
         Ok(m)
@@ -62,6 +78,7 @@ impl CivMatch {
         loop {
             let acting = self.game.to_act();
             if acting.is_empty() {
+                self.finish();
                 return;
             }
             for &p in &acting {
@@ -106,16 +123,19 @@ impl CivMatch {
         }
     }
 
-    fn game_over_msg(&self) -> Option<ServerMsg> {
-        if !self.game.is_over() {
-            return None;
+    /// Scores the ended game and lets go of the cards.
+    fn finish(&mut self) {
+        if !self.game.is_over() || self.over.is_some() {
+            return;
         }
         let scores = self.game.score_breakdown();
         let best = scores.iter().map(|s| s.total).max().unwrap_or(0);
         let winners = (0..scores.len())
             .filter(|&p| scores[p].total == best)
             .collect();
-        Some(ServerMsg::GameOver { scores, winners })
+        let over = ServerMsg::GameOver { scores, winners };
+        self.over = Some(serde_json::to_value(over).expect("serializable message"));
+        self.cards = None;
     }
 }
 
@@ -148,9 +168,7 @@ impl Match for CivMatch {
     fn messages(&self, seat: PlayerId) -> Vec<Value> {
         let mut out = vec![serde_json::to_value(ServerMsg::State(self.state_for(seat)))
             .expect("serializable state")];
-        if let Some(over) = self.game_over_msg() {
-            out.push(serde_json::to_value(over).expect("serializable message"));
-        }
+        out.extend(self.over.clone());
         out
     }
 

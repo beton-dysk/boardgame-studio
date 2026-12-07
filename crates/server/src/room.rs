@@ -9,6 +9,7 @@
 //! needs them. Other bots (`wire-coop`) move one action at a time from a
 //! background task after [`RoomEnv::bot_delay`], so humans can follow.
 
+use crate::cards::CardSource;
 use crate::games::{CivMatch, GameConfig, Match, WireMatch};
 use crate::lock;
 use crate::protocol::{CreateRoom, ErrorCode, RoomInfo, RoomStatus, SeatInfo, SeatKind, ServerMsg};
@@ -81,6 +82,8 @@ pub struct RoomEnv {
     /// The room itself, for the bot task. Empty (`Weak::new()`) in tests that
     /// run without a runtime: bots then also move at once.
     pub me: Weak<Mutex<Room>>,
+    /// The building cards a new `civ-draft` game is played with.
+    pub cards: CardSource,
 }
 
 impl RoomEnv {
@@ -89,6 +92,7 @@ impl RoomEnv {
         RoomEnv {
             bot_delay: Duration::ZERO,
             me: Weak::new(),
+            cards: CardSource::default(),
         }
     }
 }
@@ -335,7 +339,7 @@ impl Room {
             .iter()
             .map(|s| s.kind == SeatKind::Bot || s.token.is_none())
             .collect();
-        let game = self.config.start(&bots, self.seed)?;
+        let game = self.config.start(&bots, self.seed, &self.env.cards)?;
         for (s, &bot) in self.seats.iter_mut().zip(&bots) {
             if bot {
                 s.kind = SeatKind::Bot;

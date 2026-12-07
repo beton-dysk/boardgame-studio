@@ -16,7 +16,9 @@
 //! - `LAB_MAX_GAMES` (default 20000): most games in one run,
 //! - `LAB_MAX_RUNS` (default 30): most finished runs kept,
 //! - `BUILD_ID`: identifies the build in lab runs (default: baked in at
-//!   compile time).
+//!   compile time),
+//! - `CARD_BUNDLE_FILE`: card-forge bundle with the `civ-draft` building
+//!   cards; unset or empty = the built-in cards.
 
 use server::lab::{default_build_id, default_threads, LabSettings};
 use server::{router, AppState, Settings};
@@ -75,6 +77,9 @@ async fn main() -> std::io::Result<()> {
         static_dir: Some(PathBuf::from(env_or("STATIC_DIR", "web/dist".to_string()))),
         bot_delay: Duration::from_millis(env_or("BOT_DELAY_MS", 2500)),
         lab: lab_settings(),
+        card_bundle: std::env::var_os("CARD_BUNDLE_FILE")
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from),
     };
     let state = AppState::new(settings.clone());
     tokio::spawn(state.clone().reap_forever(Duration::from_secs(300)));
