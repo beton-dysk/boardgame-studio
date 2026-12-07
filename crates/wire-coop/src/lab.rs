@@ -9,9 +9,10 @@
 //! every stand) at the start and the changes of each step.
 
 use crate::bot::{DeductionAgent, RandomAgent, DEFAULT_SAMPLES, DEFAULT_USE_THRESHOLD};
-use crate::data::{EquipmentSet, MissionSet, WireType, DEFAULT_MISSION};
+use crate::data::{EquipmentSet, GoalDef, MissionSet, WireType, DEFAULT_MISSION};
 use crate::game::{
-    Action, Config, Event, LossCause, Mark, Outcome, Slot, SlotRef, SlotState, WireCoop, WireId,
+    Action, Config, Event, Goal, LossCause, Mark, Outcome, Slot, SlotRef, SlotState, StreakState,
+    WireCoop, WireId,
 };
 use crate::sim::step_bound;
 use engine::{play_traced, Agent, Game, PlayError, PlayerId, Trace};
@@ -109,6 +110,25 @@ fn cause_text(cause: LossCause) -> &'static str {
         LossCause::Hazard => "drut kończący grę",
         LossCause::TurnLimit => "limit tur",
         LossCause::Stalemate => "impas",
+        LossCause::WrongDeclaration => "błędna deklaracja",
+        LossCause::GoalImpossible => "celu nie da się już osiągnąć",
+    }
+}
+
+/// The value of the `goal` option that keeps the mission as written.
+const NO_GOAL: &str = "none";
+
+fn goal_label(id: &str) -> &'static str {
+    match id {
+        "red_hunt" => "Polowanie na czerwone (błąd = przegrana)",
+        "red_hunt_forgiving" => "Polowanie na czerwone (błąd = 2 porażki)",
+        "streak" => "Seria 6 kolejnych wartości",
+        "streak_forgiving" => "Seria 6 kolejnych wartości (łagodna)",
+        "vip" => "VIP: opróżnijcie stojaki wybranego gracza",
+        "core" => "Rdzeń: ostatni kabel VIP-a na końcu",
+        "minefields" => "Pola minowe (2 zaminowane wartości)",
+        "collector" => "Kolekcjoner: pary 8 różnych wartości",
+        _ => "Zgodnie z misją",
     }
 }
 
@@ -178,6 +198,9 @@ fn describe(g: &WireCoop, joint: &[(PlayerId, Action)]) -> String {
                     "używa karty sprzętu {card}: zagląda w drut ({})",
                     place(target)
                 ),
+                Action::Declare { target } => {
+                    format!("deklaruje, że drut ({}) kończy grę", place(target))
+                }
             };
             format!("Gracz {} {what}", p + 1)
         })
@@ -218,6 +241,9 @@ pub struct FrameSetup {
     pub owners: Vec<PlayerId>,
     /// The seat that takes the first turn after the setup marks.
     pub start: PlayerId,
+    /// The goal of the game, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
 }
 
 /// The counters of the table.
@@ -231,6 +257,9 @@ pub struct FrameStatus {
     pub uses_left: Vec<u32>,
     pub helper_used: Vec<bool>,
     pub outcome: Option<Outcome>,
+    /// The running streak (goal `streak` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streak: Option<StreakState>,
 }
 
 /// The whole table at one moment.
@@ -274,6 +303,7 @@ fn status(g: &WireCoop) -> FrameStatus {
         uses_left: g.uses_left.clone(),
         helper_used: g.helper_used.clone(),
         outcome: g.outcome,
+        streak: g.streak,
     }
 }
 
@@ -310,6 +340,7 @@ fn frames(mut game: WireCoop, trace: &Trace) -> Result<serde_json::Value, String
         helper_of: game.helper_of.clone(),
         owners: game.owners.clone(),
         start: game.start,
+        goal: game.rules.goal.clone(),
     };
     let initial = FrameTable {
         stands: game.stands.clone(),
@@ -363,10 +394,21 @@ pub fn config_from_options(options: &serde_json::Value, players: usize) -> Resul
         .get("mission")
         .and_then(|v| v.as_str())
         .unwrap_or(DEFAULT_MISSION);
-    let mission = missions
+    let mut mission = missions
         .get(id)
         .ok_or_else(|| format!("unknown mission {id}"))?
         .clone();
+    match options.get("goal") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(v) => match v.as_str() {
+            Some(NO_GOAL) => {}
+            Some(goal) => {
+                mission.rules.goal =
+                    Some(GoalDef::preset(goal).ok_or_else(|| format!("unknown goal {goal}"))?);
+            }
+            None => return Err("goal must be an id".into()),
+        },
+    }
     if players < mission.players.min || players > mission.players.max {
         return Err(format!(
             "mission {id} needs {}..={} players",
@@ -430,6 +472,23 @@ impl GameLab for WireCoopLab {
                             })
                             .collect(),
                         default: Vec::new(),
+                    },
+                },
+                OptionField {
+                    id: "goal".into(),
+                    label: "Cel misji".into(),
+                    description: "Dodatkowy cel, który zastępuje zwykły warunek wygranej. \
+                                  Domyślnie wyłączony."
+                        .into(),
+                    kind: OptionKind::Enum {
+                        choices: std::iter::once(NO_GOAL)
+                            .chain(GoalDef::PRESETS)
+                            .map(|id| Choice {
+                                id: id.into(),
+                                label: goal_label(id).into(),
+                            })
+                            .collect(),
+                        default: NO_GOAL.into(),
                     },
                 },
             ],

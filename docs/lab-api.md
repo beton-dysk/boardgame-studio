@@ -227,6 +227,7 @@ What a viewer needs to draw the table step by step. It is an **omniscient specta
 ```
 
 - A wire id (`wire`, `mark.value`) indexes `setup.wires`; `card` in actions and events indexes `setup.equipment`; `helper_of` indexes `setup.helpers`; `owners[stand]` is the seat holding the stand. Seats, stands and slots are 0-based.
+- Wire Co-op has an `enum` option `goal` (default `none`: the mission as written; else `red_hunt`, `red_hunt_forgiving`, `streak`, `streak_forgiving`, `vip`, `core`, `minefields`, `collector`; see the crate README). With a goal, `setup.goal` describes it, steps of a streak carry `streak` (`{"value", "length"}`), actions may be `declare`, events `declare` and `mine`, and loss causes also `wrong_declaration` and `goal_impossible`. A goal the mission cannot play gives failed game records.
 - `steps[i]` matches `record.trace.steps[i]`. `action` and `events` are the serialized `Action` and `Event` of `crates/wire-coop/src/game.rs`; `state` is `hidden`, `marked` or `cut`.
 - For the table after step `i`, start from `initial.stands` and overwrite the places listed in `changes` of steps `0..=i`. Rows never change length. The counters in each step are the values after it.
 - `outcome` is `null` until the game ends, then `{"result": "won"}` or `{"result": "lost", "cause": "..."}`.

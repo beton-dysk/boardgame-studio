@@ -323,6 +323,122 @@ pub struct RulesDef {
     /// What a setup mark may show: `exact` (default) or `adjacent`.
     #[serde(default, skip_serializing_if = "is_exact")]
     pub mark_value: MarkValue,
+    /// Optional goal that replaces the default win condition (default: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalDef>,
+}
+
+/// Goal of a mission (`rules.goal`, tagged by `type`). It replaces the default
+/// win condition (every wire that must be cut is cut); see the README.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalDef {
+    /// Win by cutting `players + 1` game-ending wires with the extra
+    /// declaration action. A mission with fewer of them gets more from the
+    /// registry.
+    RedHunt {
+        /// A wrong declaration costs 2 failures instead of losing the game.
+        #[serde(default)]
+        forgiving: bool,
+    },
+    /// Win by cutting `length` consecutive values in ascending order.
+    Streak {
+        #[serde(default = "six")]
+        length: u32,
+        /// A miss steps back one and other cuts do not break the streak.
+        #[serde(default)]
+        forgiving: bool,
+    },
+    /// Win when the stands of one seat are empty.
+    Vip {
+        /// The seat; absent means a random one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<usize>,
+    },
+    /// Like `vip`, but the last wire of the seat cannot be cut while another
+    /// seat holds a wire.
+    Core {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<usize>,
+    },
+    /// Some values are mined; win when every other wire is cut.
+    Minefields {
+        /// How many random values are mined.
+        #[serde(default = "two")]
+        count: u32,
+        /// The mined values; when given, `count` is ignored.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<u32>,
+    },
+    /// Win after cutting a pair of `values` different values.
+    Collector {
+        #[serde(default = "eight")]
+        values: u32,
+    },
+}
+
+fn six() -> u32 {
+    6
+}
+
+fn eight() -> u32 {
+    8
+}
+
+impl GoalDef {
+    /// Ids of the ready-made goals (lab scenarios and `wire-sim --goal`).
+    pub const PRESETS: [&'static str; 8] = [
+        "red_hunt",
+        "red_hunt_forgiving",
+        "streak",
+        "streak_forgiving",
+        "vip",
+        "core",
+        "minefields",
+        "collector",
+    ];
+
+    /// The ready-made goal with this id, with the default numbers.
+    pub fn preset(id: &str) -> Option<GoalDef> {
+        Some(match id {
+            "red_hunt" => GoalDef::RedHunt { forgiving: false },
+            "red_hunt_forgiving" => GoalDef::RedHunt { forgiving: true },
+            "streak" => GoalDef::Streak {
+                length: six(),
+                forgiving: false,
+            },
+            "streak_forgiving" => GoalDef::Streak {
+                length: six(),
+                forgiving: true,
+            },
+            "vip" => GoalDef::Vip { seat: None },
+            "core" => GoalDef::Core { seat: None },
+            "minefields" => GoalDef::Minefields {
+                count: two(),
+                values: Vec::new(),
+            },
+            "collector" => GoalDef::Collector { values: eight() },
+            _ => return None,
+        })
+    }
+
+    /// The id of the goal's kind and variant (numbers are not part of it).
+    pub fn id(&self) -> &'static str {
+        match self {
+            GoalDef::RedHunt { forgiving: false } => "red_hunt",
+            GoalDef::RedHunt { forgiving: true } => "red_hunt_forgiving",
+            GoalDef::Streak {
+                forgiving: false, ..
+            } => "streak",
+            GoalDef::Streak {
+                forgiving: true, ..
+            } => "streak_forgiving",
+            GoalDef::Vip { .. } => "vip",
+            GoalDef::Core { .. } => "core",
+            GoalDef::Minefields { .. } => "minefields",
+            GoalDef::Collector { .. } => "collector",
+        }
+    }
 }
 
 fn is_exact(v: &MarkValue) -> bool {
@@ -340,6 +456,7 @@ impl Default for RulesDef {
             setup_marks: true,
             helpers: true,
             mark_value: MarkValue::Exact,
+            goal: None,
         }
     }
 }
@@ -404,6 +521,15 @@ impl MissionSet {
                     "missions: `{}` has an empty group in `sequence`",
                     m.id
                 ));
+            }
+            let bad_goal = match &m.rules.goal {
+                Some(GoalDef::Streak { length, .. }) => *length < 2,
+                Some(GoalDef::Minefields { count, values }) => *count == 0 && values.is_empty(),
+                Some(GoalDef::Collector { values }) => *values == 0,
+                _ => false,
+            };
+            if bad_goal {
+                return err(format!("missions: `{}` has a goal that is too small", m.id));
             }
             if m.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
                 return err(format!("missions: `{}` has an empty title", m.id));
@@ -510,6 +636,43 @@ pub fn resolve_wires(registry: &Registry, mission: &Mission) -> Result<Vec<WireT
         return err(format!("mission `{}` has no wire to cut", mission.id));
     }
     Ok(table)
+}
+
+/// Adds game-ending wires of the registry (one copy of types the mission does
+/// not use, spread over the sort positions) until `table` holds `need` of
+/// them. The table stays sorted.
+pub fn add_hazards(
+    registry: &Registry,
+    mission: &str,
+    table: &mut Vec<WireType>,
+    need: u32,
+) -> Result<(), DataError> {
+    let have: u32 = table
+        .iter()
+        .filter(|t| t.ends_game_on_cut)
+        .map(|t| t.copies)
+        .sum();
+    let missing = need.saturating_sub(have) as usize;
+    if missing == 0 {
+        return Ok(());
+    }
+    let free: Vec<WireType> = registry
+        .all_types()
+        .into_iter()
+        .filter(|t| t.ends_game_on_cut && !table.iter().any(|o| o.key == t.key))
+        .collect();
+    if free.len() < missing || table.len() + missing > MAX_TYPES {
+        return err(format!(
+            "mission `{mission}`: the goal needs {need} game-ending wires, the registry has too few"
+        ));
+    }
+    for i in 0..missing {
+        let mut t = free[(2 * i + 1) * free.len() / (2 * missing)].clone();
+        t.copies = 1;
+        table.push(t);
+    }
+    table.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    Ok(())
 }
 
 /// Resolves the `sequence` of `mission` against the wire `table`: one list of

@@ -113,6 +113,8 @@ function spotsOf(ev: WireLogEvent): { point: Spot[]; own: Spot[] } {
       return { point: [ev.a, ev.b], own: present([ev.own]) };
     case 'parity':
     case 'peek':
+    case 'declare':
+    case 'mine':
       return { point: [ev.target], own: [] };
     case 'compare':
     case 'swap':

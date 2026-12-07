@@ -747,12 +747,27 @@ fn replay(view: &View) -> Vec<Fact> {
                 // Both stands were sorted again: their slots changed.
                 facts.retain(|f| !f.touches(a.stand) && !f.touches(b.stand));
             }
+            // A forgiven wrong declaration: the wire does not end the game.
+            Event::Declare {
+                target,
+                hit: false,
+                no_token,
+                ..
+            } => {
+                let hazards = (0..n_types)
+                    .filter(|&t| view.wires[t].ends_game_on_cut)
+                    .fold(0, |m, t| m | bit(t));
+                miss(&mut facts, target, hazards, no_token);
+            }
             // A setup mark pins nothing here: under `exact` the view shows the
             // wire, under `adjacent` see `mark_facts`.
             Event::Mark { .. }
             | Event::SoloCut { .. }
             | Event::Peek { .. }
-            | Event::Absorb { .. } => {}
+            | Event::Absorb { .. }
+            // The wire of a hit or of a mine is cut, so the view shows it.
+            | Event::Declare { .. }
+            | Event::Mine { .. } => {}
         }
     }
     facts

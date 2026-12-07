@@ -24,13 +24,13 @@ pub mod sim;
 pub use lab::{Risk, WireCoopLab, GAME_ID};
 pub use bot::{DeductionAgent, RandomAgent};
 pub use data::{
-    CutCondition, DataError, Effect, Equipment, EquipmentSet, Helper, HelperEffect, HelperSet,
-    MarkValue, Mission, MissionCard, MissionSet, Registry, RulesDef, SetupDef, Toggles, Unlock,
+    CutCondition, DataError, Effect, Equipment, EquipmentSet, GoalDef, Helper, HelperEffect,
+    HelperSet, MarkValue, Mission, MissionCard, MissionSet, Registry, RulesDef, SetupDef, Toggles, Unlock,
     WireType,
 };
 pub use game::{
-    stand_count, stand_owners, Action, CardSide, Config, EquipmentStatus, Event, HelperCard,
+    stand_count, stand_owners, Action, CardSide, Config, EquipmentStatus, Event, Goal, HelperCard,
     LossCause, Mark, Outcome, Peek, Rules, Slot, SlotRef, SlotState, SlotView, StandId, Track,
-    TrackNumber, TrackSpecial, UnlockProgress, View, WireCoop, WireError, WireId, TOKENS_PER_VALUE,
+    StreakState, TrackNumber, TrackSpecial, UnlockProgress, View, WireCoop, WireError, WireId, TOKENS_PER_VALUE,
     TRACK_VALUES,
 };
