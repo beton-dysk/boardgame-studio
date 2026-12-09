@@ -194,6 +194,7 @@ export interface MissionInfo {
 
 export interface HelperInfo {
   id: string;
+  card_forge_deck?: string | null;
   name: string;
   description: string;
   effect: { type: string };
@@ -201,6 +202,7 @@ export interface HelperInfo {
 
 export interface EquipmentInfo {
   id: string;
+  card_forge_deck?: string | null;
   description: string;
   uses: number;
   effect: EquipmentEffect;

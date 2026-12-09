@@ -98,7 +98,13 @@ pub fn describe(catalog: &super::wire_bundle::WireCatalog) -> Value {
                     "card_forge_deck": (i >= catalog.built_in_count).then_some(catalog.published_deck.as_deref()).flatten(),
                 }))
                 .collect::<Vec<_>>(),
-            "helpers": HelperSet::builtin().helpers,
+            "helpers": HelperSet::builtin().helpers.iter().map(|helper| json!({
+                "id": helper.id,
+                "name": helper.name,
+                "description": helper.description,
+                "effect": helper.effect,
+                "card_forge_deck": catalog.component_decks.get(&helper.id),
+            })).collect::<Vec<_>>(),
             "equipment": EquipmentSet::builtin()
                 .equipment
                 .iter()
@@ -109,6 +115,7 @@ pub fn describe(catalog: &super::wire_bundle::WireCatalog) -> Value {
                     "uses": c.uses,
                     "unlock": c.unlock,
                     "effect": c.effect,
+                    "card_forge_deck": catalog.component_decks.get(&c.id),
                 }))
                 .collect::<Vec<_>>(),
         },

@@ -10,7 +10,7 @@
 // are drawn by wire-ui.ts.
 
 import { h } from './dom';
-import { publishedMissionFace } from './cardforge';
+import { publishedWireFace } from './cardforge';
 import type { MissionInfo, WireEquipment, WireHelper, WireView } from './types';
 import {
   buildStands,
@@ -203,7 +203,6 @@ function miniHelper(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
 
 /** The helper card of a seat in the zoomed stand: big, with its name, whether it is used and what it does. */
 function zoomedHelper(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
-  const model = helperCardModel(hp);
   const who = ctx.text.isBot(hp.seat) ? `Bot ${hp.seat + 1}` : ctx.text.name(hp.seat);
   return h(
     `figure.w-zoom-helper${hp.used ? '.used' : ''}`,
@@ -214,7 +213,7 @@ function zoomedHelper(hp: WireHelper, ctx: WireTableCtx): HTMLElement {
       'data-used': hp.used ? '1' : '0',
       title: `${who}: ${hp.name} (${hp.used ? 'użyty' : 'gotowy'}) – ${hp.description}`,
     },
-    h('div.w-card', { onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx) }, flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used)),
+    h('div.w-card', { onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx) }, helperFlip(hp, ctx, 'helper-stand')),
     h(
       'figcaption',
       h('b', hp.name),
@@ -312,7 +311,7 @@ function missionFlip(mission: MissionInfo, flipped: boolean, large = false): HTM
   const deck = mission.card_forge_deck;
   if (!deck) return flip(missionCardSvg(model, 'front'), missionCardSvg(model, 'back'), flipped);
   const face = (side: 'front' | 'back') => h(`div.w-face.${side}`,
-    publishedMissionFace(deck, mission.id, side === 'back', large, () => svgSpan('mission-fallback', missionCardSvg(model, side))),
+    publishedWireFace(deck, mission.id, side === 'back', large ? 'mission-art mission-art-large' : 'mission-art', () => svgSpan('mission-fallback', missionCardSvg(model, side))),
   );
   return h(`span.w-flip${flipped ? '.flipped' : ''}`, face('front'), face('back'));
 }
@@ -335,11 +334,22 @@ function missionEdge(ctx: WireTableCtx): HTMLElement | null {
   );
 }
 
+function helperFlip(helper: WireHelper, ctx: WireTableCtx, scope: string): HTMLElement {
+  const model = helperCardModel(helper);
+  const deck = ctx.componentDeck?.('helpers', helper.id);
+  if (!deck) return flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), helper.used);
+  const face = (side: 'front' | 'back') => h(`span.w-face.${side}`,
+    publishedWireFace(deck, helper.id, side === 'back', scope, () => svgSpan('helper-fallback', helperCardSvg(model, side))),
+  );
+  return h(`span.w-flip${helper.used ? '.flipped' : ''}`, face('front'), face('back'));
+}
+
 function equipmentCard(eq: WireEquipment, ctx: WireTableCtx, usable: Set<string>, big = false): HTMLElement {
   const model = equipmentCardModel(eq, equipmentName(eq), equipmentHint(eq));
   const plan = equipmentPlan(eq.effect);
   const active = ctx.ui.mode.type === 'equip' && ctx.ui.mode.id === eq.id;
   const canUse = plan !== 'passive' && usable.has(eq.id);
+  const deck = ctx.componentDeck?.('equipment', eq.id);
   return h(
     `div.w-eq${model.locked ? '.locked' : '.unlocked'}${eq.uses_left === 0 ? '.spent' : ''}${active ? '.active' : ''}${big ? '.big' : ''}`,
     {
@@ -354,8 +364,11 @@ function equipmentCard(eq: WireEquipment, ctx: WireTableCtx, usable: Set<string>
       big
         ? {}
         : { role: 'button', tabindex: 0, onclick: () => openCard({ kind: 'equipment', id: eq.id }, ctx) },
-      svgSpan('w-face', equipmentCardSvg(model)),
+      deck
+        ? publishedWireFace(deck, eq.id, false, big ? 'equipment-art-large' : 'equipment-art', () => svgSpan('w-face', equipmentCardSvg(model)))
+        : svgSpan('w-face', equipmentCardSvg(model)),
     ),
+    deck ? h('span.w-eq-state', model.locked ? 'Zablokowany' : `Użycia: ${eq.uses_left}`) : null,
     canUse
       ? h(
           'button',
@@ -367,7 +380,6 @@ function equipmentCard(eq: WireEquipment, ctx: WireTableCtx, usable: Set<string>
 }
 
 function myHelperCard(hp: WireHelper, ctx: WireTableCtx, big = false): HTMLElement {
-  const model = helperCardModel(hp);
   return h(
     `div.w-helper.mine${hp.used ? '.used' : ''}${big ? '.big' : ''}`,
     {
@@ -380,7 +392,7 @@ function myHelperCard(hp: WireHelper, ctx: WireTableCtx, big = false): HTMLEleme
     h(
       'div.w-card',
       big ? {} : { role: 'button', tabindex: 0, onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx) },
-      flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used),
+      helperFlip(hp, ctx, big ? 'helper-mine-large' : 'helper-mine'),
     ),
   );
 }
@@ -410,11 +422,10 @@ function cardOverlay(ctx: WireTableCtx): HTMLElement | null {
   } else if (c.kind === 'helper') {
     const hp = v.helpers.find((x) => x.seat === c.seat);
     if (hp) {
-      const model = helperCardModel(hp);
       const usable = helperUsable(hp, v, ctx.state.legal);
       body = h(
         'div.w-big-wrap',
-        h(`div.w-helper${hp.used ? '.used' : ''}.big`, { 'data-used': hp.used ? '1' : '0', 'data-seat': hp.seat }, h('div.w-card', flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used))),
+        h(`div.w-helper${hp.used ? '.used' : ''}.big`, { 'data-used': hp.used ? '1' : '0', 'data-seat': hp.seat }, h('div.w-card', helperFlip(hp, ctx, 'helper-overlay'))),
         h(
           'div.w-big-cap',
           h('b', `${helperOwner(hp, ctx)}: ${hp.name}`),
@@ -505,7 +516,6 @@ function helperDrawer(ctx: WireTableCtx): HTMLElement | null {
       'div.w-hd',
       { id: 'w-helpers', 'data-open': tbl.helpersOpen ? '1' : '0' },
       list.map((hp) => {
-        const model = helperCardModel(hp);
         const usable = helperUsable(hp, v, ctx.state.legal);
         return h(
           `button.w-hd-item${hp.used ? '.used' : '.ready'}${hp.seat === v.player ? '.mine' : ''}${usable ? '.usable' : ''}`,
@@ -518,7 +528,7 @@ function helperDrawer(ctx: WireTableCtx): HTMLElement | null {
             title: `${helperOwner(hp, ctx)}: ${hp.name} (${hp.used ? 'użyty' : 'gotowy'}) – ${hp.description}`,
             onclick: () => openCard({ kind: 'helper', seat: hp.seat }, ctx),
           },
-          h('span.w-card', flip(helperCardSvg(model, 'front'), helperCardSvg(model, 'back'), hp.used)),
+          h('span.w-card', helperFlip(hp, ctx, 'helper-drawer')),
           h('span.w-hd-who', helperOwner(hp, ctx)),
           h('span.w-hd-name', hp.name),
           h(`span.w-used-badge${hp.used ? '.used' : '.ready'}`, hp.used ? 'użyty' : 'gotowy'),

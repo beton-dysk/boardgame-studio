@@ -67,6 +67,8 @@ When `WIRE_MISSION_BUNDLE_FILE` is available, `missions` also includes its playa
 
 Published missions may include `card_forge_deck` (the deck id in the public Card Forge library). The card id is the mission id. The table uses this deck to show both printed faces; the existing mission texts remain available if the library is unreachable.
 
+Published helper and equipment rows with a matching engine id also supply `card_forge_deck`. This binds the printed face (and the used side for helpers) to the existing in-game card. Legal actions, lock conditions and remaining uses still come from the engine.
+
 ### `GET /api/cards`
 
 The `civ-draft` building cards the server currently plays with:

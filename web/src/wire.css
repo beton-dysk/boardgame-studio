@@ -525,6 +525,12 @@ main.wire section.w-marks {
   color: var(--text);
 }
 
+.w-eq-state {
+  display: block;
+  text-align: center;
+  font-size: 0.72rem;
+}
+
 /* Two-sided cards: both sides are in the DOM, the card turns around its vertical axis. */
 .w-flip {
   display: grid;
