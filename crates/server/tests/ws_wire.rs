@@ -44,6 +44,7 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
     });
     let bundle = |limit| json!({
         "format": "card-forge-game/1",
+        "id": "test-game",
         "sets": ["base", "expansion:test"],
         "game": {"expansions": {"test": {"variants": [
             {"element": "missions", "base": "base-mission", "card": "test-mission"}
@@ -59,7 +60,8 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
     }).await;
     let (_, catalog) = request(&state, "GET", "/api/games", None).await;
     let missions = catalog["games"][1]["options"]["missions"].as_array().unwrap();
-    assert!(missions.iter().any(|row| row["id"] == "test-mission"));
+    let mission = missions.iter().find(|row| row["id"] == "test-mission").unwrap();
+    assert_eq!(mission["card_forge_deck"], "test-game-missions");
     assert!(!missions.iter().any(|row| row["id"] == "base-mission"));
     let req = json!({"game": "wire-coop", "seats": 2, "bots": [1], "config": {"mission": "test-mission", "seed": 42}});
     let first = create_room(&state, req.clone()).await;
@@ -360,7 +362,7 @@ async fn room_info_names_the_game() {
         info["config"],
         json!({"mission": "example-hazard", "equipment": ["example-spyglass"]})
     );
-    assert!(!info.to_string().contains("99"), "the seed stays private");
+    assert!(info.get("seed").is_none(), "the seed stays private");
 
     for body in [
         json!({"game": "wire-coop", "seats": 6}),

@@ -132,7 +132,7 @@ impl AppState {
         });
         let config = if let Some(path) = bundle {
             let missions = games::wire_bundle::load(Some(path));
-            games::GameConfig::parse_with_missions(req, &missions)?
+            games::GameConfig::parse_with_missions(req, &missions.missions)?
         } else {
             room::validate(req)?
         };

@@ -186,6 +186,7 @@ export interface MissionInfo {
   /** Polish title. */
   title: string;
   card: MissionCard;
+  card_forge_deck?: string | null;
   /** English data description (for tools; the UI shows `card`). */
   description: string;
   players: SeatRange;

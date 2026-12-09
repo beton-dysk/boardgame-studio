@@ -44,18 +44,26 @@ export interface Forge {
 }
 
 let loading: Promise<Forge | null> | null = null;
+let library: Promise<CfLibrary> | null = null;
 
 function timeout<T>(ms: number): Promise<T> {
   return new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms));
 }
 
-async function load(): Promise<Forge | null> {
-  try {
+function forgeLibrary(): Promise<CfLibrary> {
+  library ??= (async () => {
     const mod = (await Promise.race([
       import(/* @vite-ignore */ `${CARD_FORGE_URL}embed/card-forge.js`),
       timeout(LOAD_TIMEOUT_MS),
     ])) as CfModule;
-    const lib = await Promise.race([mod.loadLibrary({ base: CARD_FORGE_URL }), timeout<CfLibrary>(LOAD_TIMEOUT_MS)]);
+    return Promise.race([mod.loadLibrary({ base: CARD_FORGE_URL }), timeout<CfLibrary>(LOAD_TIMEOUT_MS)]);
+  })();
+  return library;
+}
+
+async function load(): Promise<Forge | null> {
+  try {
+    const lib = await forgeLibrary();
     const { decks, cards } = await chooseDecks((id) => lib.deck(id));
     let indexed: CardDef[] | null = null;
     let index = new Map<number, DeckCard>();
@@ -99,7 +107,20 @@ export function cfCard(
   fallback: () => HTMLElement,
 ): HTMLElement {
   if (!f || !opts.card) return wrapFallback(opts.className, fallback());
-  const key = `${opts.deck}|${opts.card}|${opts.style}|${opts.className}`;
+  return renderPublishedCard(Promise.resolve(f.lib), { ...opts, card: opts.card }, fallback);
+}
+
+export function publishedMissionFace(deck: string, card: string, back: boolean, large: boolean, fallback: () => HTMLElement): HTMLElement {
+  const className = large ? 'mission-art mission-art-large' : 'mission-art';
+  return renderPublishedCard(forgeLibrary(), { deck, card, back, className }, fallback);
+}
+
+function renderPublishedCard(
+  lib: Promise<CfLibrary>,
+  opts: { deck: string; card: string; style?: string; back?: boolean; className: string },
+  fallback: () => HTMLElement,
+): HTMLElement {
+  const key = JSON.stringify([opts.deck, opts.card, opts.style || '', opts.back ?? false, opts.className]);
   const pool = cache.get(key) ?? [];
   cache.set(key, pool);
   const free = pool.find((el) => !el.isConnected);
@@ -110,8 +131,8 @@ export function cfCard(
   pool.push(el);
   // render() replaces the content and may measure text, so it draws into
   // the element itself (attached by the caller right after this returns).
-  f.lib
-    .render(el, { deck: opts.deck, card: opts.card, style: opts.style || undefined, mode: 'trim' })
+  lib
+    .then((loaded) => loaded.render(el, { deck: opts.deck, card: opts.card, style: opts.style || undefined, back: opts.back, mode: 'trim' }))
     .catch((err) => {
       console.warn(`card-forge render failed: ${opts.deck}/${opts.card}`, err);
       el.replaceChildren(fallback());

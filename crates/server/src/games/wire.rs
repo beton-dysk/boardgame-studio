@@ -75,8 +75,8 @@ pub fn parse_setup(config: Option<&Value>, missions: &MissionSet) -> Result<Wire
 }
 
 /// The `GET /api/games` entry of this game.
-pub fn describe(catalog: &MissionSet) -> Value {
-    let missions = &catalog.missions;
+pub fn describe(catalog: &super::wire_bundle::WireCatalog) -> Value {
+    let missions = &catalog.missions.missions;
     let min = missions.iter().map(|m| m.players.min).min().unwrap_or(2);
     let max = missions.iter().map(|m| m.players.max).max().unwrap_or(5);
     json!({
@@ -87,13 +87,15 @@ pub fn describe(catalog: &MissionSet) -> Value {
             "default_mission": DEFAULT_MISSION,
             "missions": missions
                 .iter()
-                .map(|m| json!({
+                .enumerate()
+                .map(|(i, m)| json!({
                     "id": m.id,
                     "number": m.number,
                     "title": m.title,
                     "card": m.card,
                     "description": m.description,
                     "players": {"min": m.players.min, "max": m.players.max},
+                    "card_forge_deck": (i >= catalog.built_in_count).then_some(catalog.published_deck.as_deref()).flatten(),
                 }))
                 .collect::<Vec<_>>(),
             "helpers": HelperSet::builtin().helpers,
