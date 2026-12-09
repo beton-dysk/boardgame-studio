@@ -178,10 +178,10 @@ impl GameConfig {
 
 /// `GET /api/games`: the games a room can be created for.
 pub fn list() -> Value {
-    list_with_missions(&MissionSet::builtin())
+    list_with_missions(&wire_bundle::WireCatalog::builtin())
 }
 
-pub(crate) fn list_with_missions(missions: &MissionSet) -> Value {
+pub(crate) fn list_with_missions(missions: &wire_bundle::WireCatalog) -> Value {
     let (min, max) = civ::player_range();
     json!({
         "games": [

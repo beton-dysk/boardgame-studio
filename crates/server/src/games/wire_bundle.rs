@@ -10,6 +10,7 @@ use wire_coop::{Config, MissionSet, WireCoop};
 #[derive(Deserialize)]
 struct Bundle {
     format: String,
+    id: Option<String>,
     sets: Vec<String>,
     game: BundleGame,
     elements: Vec<Element>,
@@ -63,7 +64,7 @@ struct MissionValues {
     failure_limit: u32,
 }
 
-fn parse(text: &str) -> Result<MissionSet, String> {
+fn parse(text: &str) -> Result<(MissionSet, Option<String>), String> {
     let bundle: Bundle = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if bundle.format != "card-forge-game/1" {
         return Err(format!("unsupported bundle format {:?}", bundle.format));
@@ -147,31 +148,49 @@ fn parse(text: &str) -> Result<MissionSet, String> {
                 .map_err(|e| format!("mission {:?}, {players} players: {e}", mission.id))?;
         }
     }
-    Ok(missions)
+    let deck = bundle.id.filter(|id| {
+        !id.is_empty() && id.len() <= 40
+            && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    }).map(|id| format!("{id}-missions"));
+    Ok((missions, deck))
+}
+
+pub(crate) struct WireCatalog {
+    pub missions: MissionSet,
+    pub published_deck: Option<String>,
+    pub built_in_count: usize,
+}
+
+impl WireCatalog {
+    pub fn builtin() -> Self {
+        let missions = MissionSet::builtin();
+        Self { built_in_count: missions.missions.len(), missions, published_deck: None }
+    }
 }
 
 /// Reads a consistent snapshot for a catalog request or a new room. Existing rooms own their mission.
-pub(crate) fn load(path: Option<&Path>) -> MissionSet {
-    let mut builtins = MissionSet::builtin();
+pub(crate) fn load(path: Option<&Path>) -> WireCatalog {
+    let mut catalog = WireCatalog::builtin();
     let Some(path) = path else {
-        return builtins;
+        return catalog;
     };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return builtins,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return catalog,
         Err(err) => {
             eprintln!("wire mission bundle {}: {err}", path.display());
-            return builtins;
+            return catalog;
         }
     };
     match parse(&text) {
-        Ok(custom)
-            if custom.missions.iter().all(|mission| builtins.get(&mission.id).is_none()) =>
+        Ok((custom, deck))
+            if custom.missions.iter().all(|mission| catalog.missions.get(&mission.id).is_none()) =>
         {
-            builtins.missions.extend(custom.missions);
+            catalog.missions.missions.extend(custom.missions);
+            catalog.published_deck = deck;
         }
         Ok(_) => eprintln!("wire mission bundle {} contains a built-in mission id", path.display()),
         Err(err) => eprintln!("wire mission bundle {}: {err}", path.display()),
     }
-    builtins
+    catalog
 }

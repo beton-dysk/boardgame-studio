@@ -10,7 +10,8 @@
 // are drawn by wire-ui.ts.
 
 import { h } from './dom';
-import type { WireEquipment, WireHelper, WireView } from './types';
+import { publishedMissionFace } from './cardforge';
+import type { MissionInfo, WireEquipment, WireHelper, WireView } from './types';
 import {
   buildStands,
   equipmentHint,
@@ -306,10 +307,19 @@ function flip(frontSvg: string, backSvg: string, flipped: boolean): HTMLElement 
   return h(`span.w-flip${flipped ? '.flipped' : ''}`, svgSpan('w-face.front', frontSvg), svgSpan('w-face.back', backSvg));
 }
 
+function missionFlip(mission: MissionInfo, flipped: boolean, large = false): HTMLElement {
+  const model = missionCardModel(mission);
+  const deck = mission.card_forge_deck;
+  if (!deck) return flip(missionCardSvg(model, 'front'), missionCardSvg(model, 'back'), flipped);
+  const face = (side: 'front' | 'back') => h(`div.w-face.${side}`,
+    publishedMissionFace(deck, mission.id, side === 'back', large, () => svgSpan('mission-fallback', missionCardSvg(model, side))),
+  );
+  return h(`span.w-flip${flipped ? '.flipped' : ''}`, face('front'), face('back'));
+}
+
 function missionEdge(ctx: WireTableCtx): HTMLElement | null {
   const m = ctx.mission;
   if (!m) return null;
-  const model = missionCardModel(m);
   return h(
     'div.w-card.w-mission',
     {
@@ -321,7 +331,7 @@ function missionEdge(ctx: WireTableCtx): HTMLElement | null {
       title: `Misja ${m.number}: ${m.title}`,
       onclick: () => openCard({ kind: 'mission' }, ctx),
     },
-    flip(missionCardSvg(model, 'front'), missionCardSvg(model, 'back'), tbl.missionBack),
+    missionFlip(m, tbl.missionBack),
   );
 }
 
@@ -383,8 +393,7 @@ function cardOverlay(ctx: WireTableCtx): HTMLElement | null {
   const close = () => openCard(null, ctx);
   let body: HTMLElement | null = null;
   if (c.kind === 'mission' && ctx.mission) {
-    const model = missionCardModel(ctx.mission);
-    const f = flip(missionCardSvg(model, 'front'), missionCardSvg(model, 'back'), tbl.missionBack);
+    const f = missionFlip(ctx.mission, tbl.missionBack, true);
     const card = h('div.w-card.w-mission.big', { 'data-mission': ctx.mission.id }, f);
     card.addEventListener('click', (e) => {
       e.stopPropagation();

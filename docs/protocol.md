@@ -65,6 +65,8 @@ Lists the games a room can be created for, with their display names (Polish, for
 
 When `WIRE_MISSION_BUNDLE_FILE` is available, `missions` also includes its playable `missions` element rows from the sets in the bundle. An expansion variant can replace a base row; if several included expansions replace the same row, the last included expansion wins. Drafts are ignored. Each new room keeps the mission data as it was at room creation. A missing or invalid bundle leaves the built-in catalog available.
 
+Published missions may include `card_forge_deck` (the deck id in the public Card Forge library). The card id is the mission id. The table uses this deck to show both printed faces; the existing mission texts remain available if the library is unreachable.
+
 ### `GET /api/cards`
 
 The `civ-draft` building cards the server currently plays with:
