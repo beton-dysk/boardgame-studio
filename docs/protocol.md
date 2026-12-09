@@ -69,6 +69,8 @@ Published missions may include `card_forge_deck` (the deck id in the public Card
 
 Published helper and equipment rows with a matching engine id also supply `card_forge_deck`. This binds the printed face (and the used side for helpers) to the existing in-game card. Legal actions, lock conditions and remaining uses still come from the engine.
 
+`options.card_forge_decks` maps published component element ids such as `wires`, `markers`, `hazard-wires` and `neutral-wires` to their decks. The table renders Card Forge fronts for visible numbered/special cables and value markers, with the existing native SVGs as fallback. Special wire counts in a mission bundle use the `hazard_copies` (0–1 per sort position) and `neutral_copies` (0–2 per sort position) fields. The standard Wire Co-op registry supplies their sort positions and game effects.
+
 ### `GET /api/cards`
 
 The `civ-draft` building cards the server currently plays with:
@@ -633,4 +635,4 @@ Errors: `not_your_turn` when another seat is active (also while a bot is), `ille
 | `MAX_ROOMS` | `500` | Most rooms at the same time. |
 | `BOT_DELAY_MS` | `2500` | Pause before each bot move in `wire-coop` rooms, so humans can follow (`civ-draft` bots answer at once). `0` plays bots at once. |
 | `CARD_BUNDLE_FILE` | unset (compose: `/card-bundle/dziewiec-twarzy-grupy/bundle.json`) | card-forge bundle with the `civ-draft` building cards, see [`GET /api/cards`](#get-apicards). Unset keeps the built-in cards. Compose mounts the host directory `CARD_BUNDLE_DIR` (default: card-forge's `public/games` directory) read-only at `/card-bundle`. The parent directory is mounted, not the game subdirectory, because card-forge recreates the game directory on publish. |
-| `WIRE_MISSION_BUNDLE_FILE` | unset (compose: `/card-bundle/bomba/bundle.json`) | `card-forge-game/1` bundle on the same mount. The `missions` element uses `number`, optional `title`, `story`, `components`, `setup`, optional `two_players`, `rules`, and numeric `min_players`, `max_players`, `wire_copies`, `failure_limit`. Text is shown to players; the four numeric settings control play. |
+| `WIRE_MISSION_BUNDLE_FILE` | unset (compose: `/card-bundle/bomba/bundle.json`) | `card-forge-game/1` bundle on the same mount. The `missions` element uses `number`, optional `title`, `story`, `components`, `setup`, optional `two_players`, `rules`, and numeric `min_players`, `max_players`, `wire_copies`, `failure_limit`; optional `hazard_copies` (0–1) and `neutral_copies` (0–2) add every registered special-wire sort position. Text is shown to players; the numeric settings control play. `helpers`, `equipment`, `wires`, `markers`, `hazard-wires` and `neutral-wires` elements may add matching published artwork. |

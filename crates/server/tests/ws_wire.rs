@@ -42,6 +42,11 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
         "setup": "Deal", "rules": "Cut all wires", "min_players": 2, "max_players": 2,
         "wire_copies": 4, "failure_limit": limit
     });
+    let colored = json!({
+        "number": 2, "title": "Colored wires", "story": "Setup", "components": "Wires",
+        "setup": "Deal", "rules": "Avoid the hazard", "min_players": 2, "max_players": 2,
+        "wire_copies": 4, "hazard_copies": 1, "neutral_copies": 1, "failure_limit": 3
+    });
     let bundle = |limit| json!({
         "format": "card-forge-game/1",
         "id": "test-game",
@@ -52,7 +57,8 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
         "elements": [
             {"id": "missions", "set": "base", "cards": [
                 {"id": "base-mission", "values": values(1)},
-                {"id": "test-mission", "set": "expansion:test", "values": values(limit)}
+                {"id": "test-mission", "set": "expansion:test", "values": values(limit)},
+                {"id": "colored-test", "values": colored}
             ]},
             {"id": "helpers", "set": "base", "cards": [
                 {"id": "helper-sapper", "values": {}},
@@ -60,6 +66,18 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
             ]},
             {"id": "equipment", "set": "base", "cards": [
                 {"id": "example-spyglass", "values": {}}
+            ]},
+            {"id": "wires", "set": "base", "cards": [
+                {"id": "wire-5", "values": {"number": 5}, "count": 4}
+            ]},
+            {"id": "markers", "set": "base", "cards": [
+                {"id": "mark-5", "values": {"number": 5}, "count": 2}
+            ]},
+            {"id": "hazard-wires", "set": "base", "cards": [
+                {"id": "hazard-1-5", "values": {"position": 1.5}, "count": 1}
+            ]},
+            {"id": "neutral-wires", "set": "base", "cards": [
+                {"id": "neutral-1-25", "values": {"position": 1.25}, "count": 2}
             ]}
         ]
     });
@@ -78,6 +96,11 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
     assert_eq!(find("helpers", "helper-sapper")["card_forge_deck"], "test-game-helpers");
     assert!(find("helpers", "helper-electrician")["card_forge_deck"].is_null());
     assert_eq!(find("equipment", "example-spyglass")["card_forge_deck"], "test-game-equipment");
+    assert_eq!(options["card_forge_decks"]["wires"], "test-game-wires");
+    assert_eq!(options["card_forge_decks"]["markers"], "test-game-markers");
+    assert_eq!(options["card_forge_decks"]["hazard-wires"], "test-game-hazard-wires");
+    assert_eq!(options["card_forge_decks"]["neutral-wires"], "test-game-neutral-wires");
+    assert!(missions.iter().any(|row| row["id"] == "colored-test"));
     assert!(!missions.iter().any(|row| row["id"] == "base-mission"));
     let req = json!({"game": "wire-coop", "seats": 2, "bots": [1], "config": {"mission": "test-mission", "seed": 42}});
     let first = create_room(&state, req.clone()).await;
@@ -88,6 +111,8 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
         send(&mut ws, json!({"type": "start"})).await;
         assert_eq!(recv_type(&mut ws, "state").await["view"]["failure_limit"], limit);
     }
+    let colored_room = create_room(&state, json!({"game": "wire-coop", "seats": 2, "config": {"mission": "colored-test"}})).await;
+    assert!(!colored_room.is_empty());
     std::fs::remove_file(file).unwrap();
 }
 

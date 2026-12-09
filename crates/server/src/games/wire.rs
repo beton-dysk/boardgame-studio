@@ -118,6 +118,7 @@ pub fn describe(catalog: &super::wire_bundle::WireCatalog) -> Value {
                     "card_forge_deck": catalog.component_decks.get(&c.id),
                 }))
                 .collect::<Vec<_>>(),
+            "card_forge_decks": catalog.published_decks,
         },
     })
 }

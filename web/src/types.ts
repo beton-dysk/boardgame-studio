@@ -218,6 +218,7 @@ export interface GameInfo {
     missions?: MissionInfo[];
     helpers?: HelperInfo[];
     equipment?: EquipmentInfo[];
+    card_forge_decks?: Record<string, string>;
   };
 }
 
