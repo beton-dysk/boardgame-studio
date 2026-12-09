@@ -110,8 +110,8 @@ export function cfCard(
   return renderPublishedCard(Promise.resolve(f.lib), { ...opts, card: opts.card }, fallback);
 }
 
-export function publishedMissionFace(deck: string, card: string, back: boolean, large: boolean, fallback: () => HTMLElement): HTMLElement {
-  const className = large ? 'mission-art mission-art-large' : 'mission-art';
+export function publishedWireFace(deck: string, card: string, back: boolean, scope: string, fallback: () => HTMLElement): HTMLElement {
+  const className = `wire-card-art ${scope}`;
   return renderPublishedCard(forgeLibrary(), { deck, card, back, className }, fallback);
 }
 

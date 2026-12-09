@@ -64,15 +64,7 @@ struct MissionValues {
     failure_limit: u32,
 }
 
-fn parse(text: &str) -> Result<(MissionSet, Option<String>), String> {
-    let bundle: Bundle = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if bundle.format != "card-forge-game/1" {
-        return Err(format!("unsupported bundle format {:?}", bundle.format));
-    }
-    let element = bundle.elements
-        .into_iter()
-        .find(|element| element.id == "missions")
-        .ok_or_else(|| "missing missions element".to_owned())?;
+fn selected_cards<'a>(bundle: &Bundle, element: &'a Element) -> Vec<&'a Card> {
     let card_sets: HashMap<_, _> = element
         .cards
         .iter()
@@ -101,17 +93,25 @@ fn parse(text: &str) -> Result<(MissionSet, Option<String>), String> {
         }
     }
     let active: HashSet<_> = replacements.values().copied().collect();
-    let mut cards = Vec::new();
-    for card in element.cards {
+    element.cards.iter().filter(|card| {
         let set = card.set.as_deref().unwrap_or(&element.set);
-        if set == "draft"
-            || !included.contains(set)
-            || replacements.contains_key(card.id.as_str())
-            || (alternatives.contains(card.id.as_str()) && !active.contains(card.id.as_str()))
-        {
-            continue;
-        }
-        let v: MissionValues = serde_json::from_value(card.values)
+        set != "draft"
+            && included.contains(set)
+            && !replacements.contains_key(card.id.as_str())
+            && (!alternatives.contains(card.id.as_str()) || active.contains(card.id.as_str()))
+    }).collect()
+}
+
+fn parse(text: &str) -> Result<WireCatalog, String> {
+    let bundle: Bundle = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if bundle.format != "card-forge-game/1" {
+        return Err(format!("unsupported bundle format {:?}", bundle.format));
+    }
+    let element = bundle.elements.iter().find(|element| element.id == "missions")
+        .ok_or_else(|| "missing missions element".to_owned())?;
+    let mut cards = Vec::new();
+    for card in selected_cards(&bundle, element) {
+        let v: MissionValues = serde_json::from_value(card.values.clone())
             .map_err(|e| format!("mission {:?}: {e}", card.id))?;
         if !(2..=5).contains(&v.min_players)
             || !(2..=5).contains(&v.max_players)
@@ -148,23 +148,37 @@ fn parse(text: &str) -> Result<(MissionSet, Option<String>), String> {
                 .map_err(|e| format!("mission {:?}, {players} players: {e}", mission.id))?;
         }
     }
-    let deck = bundle.id.filter(|id| {
+    let game_id = bundle.id.as_deref().filter(|id| {
         !id.is_empty() && id.len() <= 40
             && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-    }).map(|id| format!("{id}-missions"));
-    Ok((missions, deck))
+    });
+    let mut component_decks = HashMap::new();
+    if let Some(id) = game_id {
+        for element in bundle.elements.iter().filter(|e| matches!(e.id.as_str(), "helpers" | "equipment")) {
+            for card in selected_cards(&bundle, element) {
+                component_decks.insert(card.id.clone(), format!("{id}-{}", element.id));
+            }
+        }
+    }
+    Ok(WireCatalog {
+        missions,
+        published_deck: game_id.map(|id| format!("{id}-missions")),
+        built_in_count: 0,
+        component_decks,
+    })
 }
 
 pub(crate) struct WireCatalog {
     pub missions: MissionSet,
     pub published_deck: Option<String>,
     pub built_in_count: usize,
+    pub component_decks: HashMap<String, String>,
 }
 
 impl WireCatalog {
     pub fn builtin() -> Self {
         let missions = MissionSet::builtin();
-        Self { built_in_count: missions.missions.len(), missions, published_deck: None }
+        Self { built_in_count: missions.missions.len(), missions, published_deck: None, component_decks: HashMap::new() }
     }
 }
 
@@ -183,11 +197,12 @@ pub(crate) fn load(path: Option<&Path>) -> WireCatalog {
         }
     };
     match parse(&text) {
-        Ok((custom, deck))
-            if custom.missions.iter().all(|mission| catalog.missions.get(&mission.id).is_none()) =>
+        Ok(custom)
+            if custom.missions.missions.iter().all(|mission| catalog.missions.get(&mission.id).is_none()) =>
         {
-            catalog.missions.missions.extend(custom.missions);
-            catalog.published_deck = deck;
+            catalog.missions.missions.extend(custom.missions.missions);
+            catalog.published_deck = custom.published_deck;
+            catalog.component_decks = custom.component_decks;
         }
         Ok(_) => eprintln!("wire mission bundle {} contains a built-in mission id", path.display()),
         Err(err) => eprintln!("wire mission bundle {}: {err}", path.display()),

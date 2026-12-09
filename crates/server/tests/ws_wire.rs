@@ -49,10 +49,19 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
         "game": {"expansions": {"test": {"variants": [
             {"element": "missions", "base": "base-mission", "card": "test-mission"}
         ]}}},
-        "elements": [{"id": "missions", "set": "base", "cards": [
-            {"id": "base-mission", "values": values(1)},
-            {"id": "test-mission", "set": "expansion:test", "values": values(limit)}
-        ]}]
+        "elements": [
+            {"id": "missions", "set": "base", "cards": [
+                {"id": "base-mission", "values": values(1)},
+                {"id": "test-mission", "set": "expansion:test", "values": values(limit)}
+            ]},
+            {"id": "helpers", "set": "base", "cards": [
+                {"id": "helper-sapper", "values": {}},
+                {"id": "helper-electrician", "set": "draft", "values": {}}
+            ]},
+            {"id": "equipment", "set": "base", "cards": [
+                {"id": "example-spyglass", "values": {}}
+            ]}
+        ]
     });
     std::fs::write(&file, bundle(3).to_string()).unwrap();
     let (state, addr) = spawn_with_settings(Settings {
@@ -62,6 +71,13 @@ async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created
     let missions = catalog["games"][1]["options"]["missions"].as_array().unwrap();
     let mission = missions.iter().find(|row| row["id"] == "test-mission").unwrap();
     assert_eq!(mission["card_forge_deck"], "test-game-missions");
+    let options = &catalog["games"][1]["options"];
+    let find = |category: &str, id: &str| {
+        options[category].as_array().unwrap().iter().find(|card| card["id"] == id).unwrap()
+    };
+    assert_eq!(find("helpers", "helper-sapper")["card_forge_deck"], "test-game-helpers");
+    assert!(find("helpers", "helper-electrician")["card_forge_deck"].is_null());
+    assert_eq!(find("equipment", "example-spyglass")["card_forge_deck"], "test-game-equipment");
     assert!(!missions.iter().any(|row| row["id"] == "base-mission"));
     let req = json!({"game": "wire-coop", "seats": 2, "bots": [1], "config": {"mission": "test-mission", "seed": 42}});
     let first = create_room(&state, req.clone()).await;
