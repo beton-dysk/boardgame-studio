@@ -14,6 +14,7 @@ services:
       - LAB_DATA_DIR=/share/Container/stacks/ops/${APP_NAME}/lab
       # Building cards published by card-forge; missing or invalid keeps the built-in ones.
       - CARD_BUNDLE_FILE=/card-bundle/dziewiec-twarzy-grupy/bundle.json
+      - WIRE_MISSION_BUNDLE_FILE=${WIRE_MISSION_BUNDLE_FILE:-/card-bundle/bomba/bundle.json}
     mem_limit: 512m
     volumes:
       # Host-path same-path bind. The directory must exist, owned 1000:100 (see CLAUDE.md).

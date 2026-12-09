@@ -19,15 +19,58 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn spawn_server(bot_delay: Duration) -> (AppState, SocketAddr) {
-    let state = AppState::new(Settings {
+    spawn_with_settings(Settings {
         bot_delay,
         ..Settings::default()
-    });
+    }).await
+}
+
+async fn spawn_with_settings(settings: Settings) -> (AppState, SocketAddr) {
+    let state = AppState::new(settings);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = router(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (state, addr)
+}
+
+#[tokio::test]
+async fn published_mission_parameters_are_used_and_pinned_when_a_room_is_created() {
+    let file = std::env::temp_dir().join(format!("wire-mission-bundle-{}.json", std::process::id()));
+    let values = |limit| json!({
+        "number": 1, "title": "Test mission", "story": "Setup", "components": "Wires",
+        "setup": "Deal", "rules": "Cut all wires", "min_players": 2, "max_players": 2,
+        "wire_copies": 4, "failure_limit": limit
+    });
+    let bundle = |limit| json!({
+        "format": "card-forge-game/1",
+        "sets": ["base", "expansion:test"],
+        "game": {"expansions": {"test": {"variants": [
+            {"element": "missions", "base": "base-mission", "card": "test-mission"}
+        ]}}},
+        "elements": [{"id": "missions", "set": "base", "cards": [
+            {"id": "base-mission", "values": values(1)},
+            {"id": "test-mission", "set": "expansion:test", "values": values(limit)}
+        ]}]
+    });
+    std::fs::write(&file, bundle(3).to_string()).unwrap();
+    let (state, addr) = spawn_with_settings(Settings {
+        wire_mission_bundle: Some(file.clone()), bot_delay: Duration::ZERO, ..Settings::default()
+    }).await;
+    let (_, catalog) = request(&state, "GET", "/api/games", None).await;
+    let missions = catalog["games"][1]["options"]["missions"].as_array().unwrap();
+    assert!(missions.iter().any(|row| row["id"] == "test-mission"));
+    assert!(!missions.iter().any(|row| row["id"] == "base-mission"));
+    let req = json!({"game": "wire-coop", "seats": 2, "bots": [1], "config": {"mission": "test-mission", "seed": 42}});
+    let first = create_room(&state, req.clone()).await;
+    std::fs::write(&file, bundle(5).to_string()).unwrap();
+    let second = create_room(&state, req).await;
+    for (room, limit) in [(first, 3), (second, 5)] {
+        let mut ws = join(addr, &room, "Player").await;
+        send(&mut ws, json!({"type": "start"})).await;
+        assert_eq!(recv_type(&mut ws, "state").await["view"]["failure_limit"], limit);
+    }
+    std::fs::remove_file(file).unwrap();
 }
 
 async fn request(

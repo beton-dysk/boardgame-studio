@@ -58,6 +58,8 @@ pub struct Settings {
     /// card-forge bundle with the `civ-draft` building cards (see [`cards`]).
     /// `None` keeps the built-in cards.
     pub card_bundle: Option<PathBuf>,
+    /// Card Forge bundle supplying extra wire-coop missions.
+    pub wire_mission_bundle: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -69,6 +71,7 @@ impl Default for Settings {
             bot_delay: Duration::from_millis(2500),
             lab: None,
             card_bundle: None,
+            wire_mission_bundle: None,
         }
     }
 }
@@ -124,7 +127,15 @@ impl AppState {
 
     /// Creates a room in the lobby with a fresh code and a random seed.
     pub fn create_room(&self, req: &CreateRoom) -> Result<RoomInfo, RoomError> {
-        let config = room::validate(req)?;
+        let bundle = self.0.settings.wire_mission_bundle.as_deref().filter(|_| {
+            req.game.as_deref().or(req.ruleset.as_deref()) == Some(games::WIRE_COOP)
+        });
+        let config = if let Some(path) = bundle {
+            let missions = games::wire_bundle::load(Some(path));
+            games::GameConfig::parse_with_missions(req, &missions)?
+        } else {
+            room::validate(req)?
+        };
         let mut rooms = lock(&self.0.rooms);
         if rooms.len() >= self.0.settings.max_rooms {
             return Err(RoomError::new(
@@ -214,8 +225,9 @@ async fn cards_list() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "cards": civ_draft::data::cards_value() }))
 }
 
-async fn games() -> Json<serde_json::Value> {
-    Json(games::list())
+async fn games(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let missions = games::wire_bundle::load(state.settings().wire_mission_bundle.as_deref());
+    Json(games::list_with_missions(&missions))
 }
 
 async fn create_room(

@@ -11,6 +11,7 @@
 
 mod civ;
 mod wire;
+pub(crate) mod wire_bundle;
 
 use crate::cards::CardSource;
 use crate::protocol::{CreateRoom, ErrorCode, Sides};
@@ -19,6 +20,7 @@ use engine::PlayerId;
 use serde_json::{json, Value};
 use std::any::Any;
 use std::fmt::Debug;
+use wire_coop::MissionSet;
 
 pub use civ::CivMatch;
 pub use wire::WireMatch;
@@ -54,16 +56,16 @@ pub trait Match: Send + Debug {
 }
 
 /// Wire Co-op settings of a room.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WireSetup {
-    pub mission: String,
+    pub mission: wire_coop::data::Mission,
     pub equipment: Vec<String>,
     /// Fixed deal; random when absent.
     pub seed: Option<u64>,
 }
 
 /// Parsed, validated game settings of a room.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum GameConfig {
     CivDraft { sides: Sides },
     WireCoop(WireSetup),
@@ -77,6 +79,13 @@ impl GameConfig {
     /// Validates a create-room request: game id, seat count, bots and the
     /// game's own settings.
     pub fn parse(req: &CreateRoom) -> Result<GameConfig, RoomError> {
+        Self::parse_with_missions(req, &MissionSet::builtin())
+    }
+
+    pub(crate) fn parse_with_missions(
+        req: &CreateRoom,
+        missions: &MissionSet,
+    ) -> Result<GameConfig, RoomError> {
         let game = match (&req.game, &req.ruleset) {
             (Some(g), Some(r)) if g != r => return bad("`game` and `ruleset` differ"),
             (Some(g), _) | (None, Some(g)) => g.as_str(),
@@ -100,8 +109,8 @@ impl GameConfig {
                 if req.sides.is_some() {
                     return bad("wire-coop takes no `sides`");
                 }
-                let setup = wire::parse_setup(req.config.as_ref())?;
-                let (min, max) = wire::mission_players(&setup.mission)?;
+                let setup = wire::parse_setup(req.config.as_ref(), missions)?;
+                let (min, max) = (setup.mission.players.min, setup.mission.players.max);
                 (GameConfig::WireCoop(setup), min, max)
             }
             other => return bad(format!("unknown game {other:?}")),
@@ -143,7 +152,7 @@ impl GameConfig {
         match self {
             GameConfig::CivDraft { .. } => None,
             GameConfig::WireCoop(w) => Some(json!({
-                "mission": w.mission,
+                "mission": w.mission.id,
                 "equipment": w.equipment,
             })),
         }
@@ -169,6 +178,10 @@ impl GameConfig {
 
 /// `GET /api/games`: the games a room can be created for.
 pub fn list() -> Value {
+    list_with_missions(&MissionSet::builtin())
+}
+
+pub(crate) fn list_with_missions(missions: &MissionSet) -> Value {
     let (min, max) = civ::player_range();
     json!({
         "games": [
@@ -178,7 +191,7 @@ pub fn list() -> Value {
                 "players": {"min": min, "max": max},
                 "options": {"sides": ["A", "B", "random"]},
             },
-            wire::describe(),
+            wire::describe(missions),
         ]
     })
 }
