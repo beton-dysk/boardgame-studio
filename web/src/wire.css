@@ -1013,6 +1013,50 @@ button.w-wire {
   width: 100%;
 }
 
+.w-art > .wire-tile {
+  width: 100%;
+  height: 100%;
+}
+
+.w-art > .wire-tile > .cf {
+  width: 100%;
+  height: 100%;
+}
+
+.w-art > .wire-tile .cf-card {
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .4);
+}
+
+.w-wire.cut .w-art > .wire-tile {
+  filter: grayscale(.8) brightness(.8);
+}
+
+.w-mark .wire-marker {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.w-mark .wire-marker > .cf,
+.w-mark .wire-marker .cf-card {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.w-mark.fuzzy .wire-marker {
+  opacity: .82;
+  outline: 1px dashed #f1da8c;
+  outline-offset: 1px;
+}
+
 .w-svg {
   width: 100%;
   height: auto;
@@ -1065,6 +1109,7 @@ button.w-wire {
 
 /* The mark slot: draws nothing until a token lies in it; the token stays after the cut. */
 .w-mark {
+  position: relative;
   width: 76%;
   max-width: 34px;
   aspect-ratio: 1;

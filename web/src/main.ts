@@ -521,6 +521,7 @@ function wireTableCtx(r: RoomState, st: WireStateMsg): WireTableCtx {
     },
     mission: wire?.options.missions?.find((m) => m.id === st.view.mission) ?? null,
     componentDeck: (kind, id) => wire?.options[kind]?.find((card) => card.id === id)?.card_forge_deck,
+    cardForgeDecks: wire?.options.card_forge_decks,
     setUi: (ui) => {
       r.ui = ui;
       render();

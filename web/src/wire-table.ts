@@ -102,7 +102,7 @@ const svgSpan = (cls: string, svg: string): HTMLElement => {
  * it (an empty slot keeps its room, so the cut wires of one stand stay in a line,
  * but draws nothing: new players do not have to guess what it is for).
  */
-function markSlot(slot: SlotModel): HTMLElement {
+function markSlot(slot: SlotModel, ctx: WireTableCtx): HTMLElement {
   const m = slot.mark;
   const el = h(
     `div.w-mark${m ? '.has' : '.empty'}${m?.fuzzy ? '.fuzzy' : ''}${m?.differs ? '.differs' : ''}${slot.state === 'cut' ? '.after-cut' : ''}`,
@@ -115,7 +115,16 @@ function markSlot(slot: SlotModel): HTMLElement {
       'aria-hidden': m ? undefined : 'true',
     },
   );
-  if (m) el.innerHTML = infoTokenSvg({ value: m.value, exact: !m.fuzzy, glyph: m.value === null ? parseWire(m.key).label : undefined });
+  const deck = ctx.cardForgeDecks?.markers;
+  if (m?.value !== null && m && deck) {
+    const face = publishedWireFace(deck, `mark-${m.value}`, false, 'wire-marker', () =>
+      svgSpan('w-token-fallback', infoTokenSvg({ value: m.value, exact: !m.fuzzy })),
+    );
+    if (m.fuzzy) face.classList.add('fuzzy-marker');
+    el.replaceChildren(face);
+  } else if (m) {
+    el.innerHTML = infoTokenSvg({ value: m.value, exact: !m.fuzzy, glyph: m.value === null ? parseWire(m.key).label : undefined });
+  }
   return el;
 }
 
@@ -169,7 +178,21 @@ function wireButton(
   };
   if (slot.wire) attrs['data-wire'] = slot.wire.key;
   const art = h('span.w-art');
-  art.innerHTML = wireSvg({ key: slot.wire?.key ?? null, state: slot.state, mine: slot.mine, peeked: slot.peeked, inSlot: true, stub: true }, orient);
+  const fallback = () => svgSpan('w-svg', wireSvg({ key: slot.wire?.key ?? null, state: slot.state, mine: slot.mine, peeked: slot.peeked, inSlot: true, stub: true }, orient));
+  const deckKey = slot.wire?.kind === 'hazard' ? 'hazard-wires'
+    : slot.wire?.kind === 'neutral' ? 'neutral-wires'
+      : slot.wire?.kind === 'number' ? 'wires' : undefined;
+  const deck = deckKey ? ctx.cardForgeDecks?.[deckKey] : undefined;
+  const cableId = slot.wire?.kind === 'number' && slot.wire.value !== null
+    ? `wire-${slot.wire.value}`
+    : slot.wire
+      ? `${slot.wire.kind}-${String(slot.wire.pos).replace('.', '-')}`
+      : '';
+  if (slot.wire && slot.state !== 'cut' && deck) {
+    art.append(publishedWireFace(deck, cableId, false, 'wire-tile', fallback));
+  } else {
+    art.append(fallback());
+  }
   const tappable = marks.target || marks.own;
   if (tappable) {
     attrs.type = 'button';
@@ -273,7 +296,7 @@ function standTray(
       prefix,
       ctx,
     );
-    const slot = markSlot(s);
+    const slot = markSlot(s, ctx);
     if (prefix) slot.id = `${prefix}-${slot.id}`;
     const cut = cutLane(s, prefix);
     // In front of the tray lie the cut wire and then the mark slot: below the tray

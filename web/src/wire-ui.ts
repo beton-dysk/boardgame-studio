@@ -265,6 +265,7 @@ export interface WireTableCtx {
   /** Mission texts, when the game list has been loaded. */
   mission: MissionInfo | null;
   componentDeck?(kind: 'helpers' | 'equipment', id: string): string | null | undefined;
+  cardForgeDecks?: Record<string, string>;
   /** A replay viewer watches: no seat is "mine" in the texts. */
   spectator?: boolean;
   setUi(ui: WireUi): void;
