@@ -44,7 +44,7 @@ struct ConfigReq {
 
 /// Parses and validates the `config` of a wire-coop room: mission id
 /// (default [`DEFAULT_MISSION`]), equipment ids and an optional seed.
-pub fn parse_setup(config: Option<&Value>) -> Result<WireSetup, RoomError> {
+pub fn parse_setup(config: Option<&Value>, missions: &MissionSet) -> Result<WireSetup, RoomError> {
     let req: ConfigReq = match config {
         None | Some(Value::Null) => ConfigReq {
             mission: None,
@@ -54,10 +54,10 @@ pub fn parse_setup(config: Option<&Value>) -> Result<WireSetup, RoomError> {
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|e| RoomError::new(ErrorCode::BadRequest, format!("config: {e}")))?,
     };
-    let mission = req.mission.unwrap_or_else(|| DEFAULT_MISSION.to_string());
-    if MissionSet::builtin().get(&mission).is_none() {
-        return bad(format!("unknown mission {mission:?}"));
-    }
+    let id = req.mission.as_deref().unwrap_or(DEFAULT_MISSION);
+    let Some(mission) = missions.get(id).cloned() else {
+        return bad(format!("unknown mission {id:?}"));
+    };
     let cards = EquipmentSet::builtin();
     for (i, id) in req.equipment.iter().enumerate() {
         if cards.get(id).is_none() {
@@ -74,17 +74,9 @@ pub fn parse_setup(config: Option<&Value>) -> Result<WireSetup, RoomError> {
     })
 }
 
-/// Player range `(min, max)` of a built-in mission.
-pub fn mission_players(id: &str) -> Result<(usize, usize), RoomError> {
-    match MissionSet::builtin().get(id) {
-        Some(m) => Ok((m.players.min, m.players.max)),
-        None => bad(format!("unknown mission {id:?}")),
-    }
-}
-
 /// The `GET /api/games` entry of this game.
-pub fn describe() -> Value {
-    let missions = MissionSet::builtin().missions;
+pub fn describe(catalog: &MissionSet) -> Value {
+    let missions = &catalog.missions;
     let min = missions.iter().map(|m| m.players.min).min().unwrap_or(2);
     let max = missions.iter().map(|m| m.players.max).max().unwrap_or(5);
     json!({
@@ -507,8 +499,7 @@ pub struct WireMatch {
 
 impl WireMatch {
     pub fn new(setup: &WireSetup, bots: &[bool], room_seed: u64) -> Result<Self, RoomError> {
-        let mut config = Config::builtin_mission(&setup.mission)
-            .ok_or_else(|| RoomError::new(ErrorCode::BadRequest, "unknown mission"))?;
+        let mut config = Config::new(setup.mission.clone());
         let cards = EquipmentSet::builtin()
             .pick(&setup.equipment)
             .map_err(|e| RoomError::new(ErrorCode::BadRequest, e.to_string()))?;
@@ -804,7 +795,7 @@ mod tests {
 
     #[test]
     fn a_missed_guess_hides_the_own_wire_spot_from_other_seats() {
-        let setup = parse_setup(None).unwrap();
+        let setup = parse_setup(None, &MissionSet::builtin()).unwrap();
         let mut m = WireMatch::new(&setup, &[false, false, false], 7).unwrap();
         let actor = play_a_miss(&mut m);
         let miss = |log: Vec<Value>| {

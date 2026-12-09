@@ -80,6 +80,9 @@ async fn main() -> std::io::Result<()> {
         card_bundle: std::env::var_os("CARD_BUNDLE_FILE")
             .filter(|f| !f.is_empty())
             .map(PathBuf::from),
+        wire_mission_bundle: std::env::var_os("WIRE_MISSION_BUNDLE_FILE")
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from),
     };
     let state = AppState::new(settings.clone());
     tokio::spawn(state.clone().reap_forever(Duration::from_secs(300)));

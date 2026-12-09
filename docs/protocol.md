@@ -63,6 +63,8 @@ Lists the games a room can be created for, with their display names (Polish, for
 
 (The lists are shortened here: `missions` has every built-in mission, `equipment` every built-in card.) An equipment card has a `number` and an optional `unlock` condition (`null` when it is usable from the start): `{"cut": {"value": 1, "count": 2}}` means the card can be used once at least two wires of the number 1 are cut. For `wire-coop`, `players` is the widest range over all missions; the `players` range of the chosen mission is the one that counts for a room. `description` texts come from the data files and are not translated. A mission's `title` and `card` (`front` and `back`, the mission card) and a helper's `name` and `description` are Polish user-facing texts.
 
+When `WIRE_MISSION_BUNDLE_FILE` is available, `missions` also includes its playable `missions` element rows from the sets in the bundle. An expansion variant can replace a base row; if several included expansions replace the same row, the last included expansion wins. Drafts are ignored. Each new room keeps the mission data as it was at room creation. A missing or invalid bundle leaves the built-in catalog available.
+
 ### `GET /api/cards`
 
 The `civ-draft` building cards the server currently plays with:
@@ -627,3 +629,4 @@ Errors: `not_your_turn` when another seat is active (also while a bot is), `ille
 | `MAX_ROOMS` | `500` | Most rooms at the same time. |
 | `BOT_DELAY_MS` | `2500` | Pause before each bot move in `wire-coop` rooms, so humans can follow (`civ-draft` bots answer at once). `0` plays bots at once. |
 | `CARD_BUNDLE_FILE` | unset (compose: `/card-bundle/dziewiec-twarzy-grupy/bundle.json`) | card-forge bundle with the `civ-draft` building cards, see [`GET /api/cards`](#get-apicards). Unset keeps the built-in cards. Compose mounts the host directory `CARD_BUNDLE_DIR` (default: card-forge's `public/games` directory) read-only at `/card-bundle`. The parent directory is mounted, not the game subdirectory, because card-forge recreates the game directory on publish. |
+| `WIRE_MISSION_BUNDLE_FILE` | unset (compose: `/card-bundle/bomba/bundle.json`) | `card-forge-game/1` bundle on the same mount. The `missions` element uses `number`, optional `title`, `story`, `components`, `setup`, optional `two_players`, `rules`, and numeric `min_players`, `max_players`, `wire_copies`, `failure_limit`. Text is shown to players; the four numeric settings control play. |
