@@ -40,7 +40,7 @@ Failed authentications are rate limited **globally** (the server sits behind a p
 
 ### `POST /api/lab/login`
 
-Body `{"password": "..."}`. `200 {"ok": true}` and `Set-Cookie: lab_session=<token>; Path=/api/lab; Max-Age=604800; HttpOnly; SameSite=Strict` (plus `Secure` when `X-Forwarded-Proto: https`). Wrong password: `401`.
+Body `{"password": "..."}`. `200 {"ok": true}` and `Set-Cookie: lab_session=<token>; Path=/api; Max-Age=604800; HttpOnly; SameSite=Strict` (plus `Secure` when `X-Forwarded-Proto: https`). Wrong password: `401`.
 
 ### `POST /api/lab/logout`
 

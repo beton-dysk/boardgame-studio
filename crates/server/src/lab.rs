@@ -805,7 +805,7 @@ fn cookie_header(headers: &HeaderMap, token: &str, max_age: u64) -> HeaderValue 
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("https"));
     let mut c = format!(
-        "{SESSION_COOKIE}={token}; Path=/api/lab; Max-Age={max_age}; HttpOnly; SameSite=Strict"
+        "{SESSION_COOKIE}={token}; Path=/api; Max-Age={max_age}; HttpOnly; SameSite=Strict"
     );
     if secure {
         c.push_str("; Secure");

@@ -77,7 +77,7 @@ Pool entries are `<value>x<count>`; zero counts are omitted.
 
 ## WebSocket `/api/mission/ws?code=X&role=tv|controller`
 
-`role=controller` requires the lab session (cookie from `POST /api/lab/login` or `X-Lab-Password`, like `/api/lab`); `role=tv` is open.
+`role=controller` requires the lab session (cookie from `POST /api/lab/login`, scoped to `Path=/api` so it also reaches `/api/mission`, or `X-Lab-Password`, like `/api/lab`); `role=tv` is open.
 
 Server -> client:
 
