@@ -211,6 +211,37 @@ async fn login_sets_a_session_cookie_and_logout_ends_it() {
 }
 
 #[tokio::test]
+async fn any_valid_session_cookie_passes_and_login_clears_legacy_cookie() {
+    let dir = temp_dir("stale-cookie");
+    let (_state, app) = app_with(lab_settings(&dir));
+    let ok = send(&app, "POST", "/api/lab/login", None, Some(json!({"password": PASSWORD}))).await;
+    let sets: Vec<String> = ok
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sets.len(), 2, "{sets:?}");
+    assert!(sets[0].contains("Path=/api;"), "{sets:?}");
+    assert!(
+        sets.iter().any(|s| s.starts_with("lab_session=; Path=/api/lab; Max-Age=0")),
+        "{sets:?}"
+    );
+    let valid = sets[0].split(';').next().unwrap().to_string();
+    for cookie in [
+        format!("lab_session=stale; {valid}"),
+        format!("{valid}; lab_session=stale"),
+    ] {
+        let req = Request::builder()
+            .uri("/api/lab/games")
+            .header(header::COOKIE, cookie.clone())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK, "{cookie}");
+    }
+}
+
+#[tokio::test]
 async fn failed_attempts_are_throttled() {
     let dir = temp_dir("throttle");
     let (_state, app) = app_with(lab_settings(&dir));
