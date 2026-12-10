@@ -607,7 +607,7 @@ impl Config {
 
     /// Looks up a built-in mission by id.
     pub fn builtin_mission(id: &str) -> Option<Config> {
-        MissionSet::builtin().get(id).cloned().map(Config::new)
+        MissionSet::available().get(id).cloned().map(Config::new)
     }
 }
 

@@ -466,7 +466,7 @@ fn id_list(options: &serde_json::Value, key: &str) -> Result<Vec<String>, String
 
 /// Builds the game config from the scenario options (built-in data).
 pub fn config_from_options(options: &serde_json::Value, players: usize) -> Result<Config, String> {
-    let missions = MissionSet::builtin();
+    let missions = MissionSet::available();
     let id = options
         .get("mission")
         .and_then(|v| v.as_str())
@@ -525,7 +525,7 @@ impl GameLab for WireCoopLab {
     }
 
     fn describe(&self) -> Schema {
-        let missions = MissionSet::builtin();
+        let missions = MissionSet::available();
         let equipment = EquipmentSet::builtin();
         Schema {
             game: GAME_ID.into(),

@@ -79,7 +79,7 @@ impl GameConfig {
     /// Validates a create-room request: game id, seat count, bots and the
     /// game's own settings.
     pub fn parse(req: &CreateRoom) -> Result<GameConfig, RoomError> {
-        Self::parse_with_missions(req, &MissionSet::builtin())
+        Self::parse_with_missions(req, &MissionSet::available())
     }
 
     pub(crate) fn parse_with_missions(
