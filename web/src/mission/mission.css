@@ -1,0 +1,146 @@
+/* Mission TV: fullscreen, dark grey-blue, no scrolling. */
+body:has(.mission-tv) {
+  margin: 0;
+  overflow: hidden;
+  background: #0d1218;
+}
+
+.mission-tv {
+  position: fixed;
+  inset: 0;
+  background: #0d1218;
+  color: #e8eef5;
+  font-family: system-ui, sans-serif;
+  overflow: hidden;
+}
+
+.mission-tv .mv {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 150ms linear;
+  background: #0d1218;
+}
+
+.mission-tv .mv.front {
+  opacity: 1;
+  z-index: 1;
+}
+
+.m-placeholder {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2vmin;
+  padding: 6vmin;
+  text-align: center;
+  background: radial-gradient(ellipse at center, #1f2c3a 0%, #121a23 70%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms linear;
+}
+
+.m-placeholder.on {
+  opacity: 1;
+}
+
+.m-pulse {
+  width: 18vmin;
+  height: 18vmin;
+  border-radius: 50%;
+  border: 0.6vmin solid #5b7a99;
+  animation: m-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes m-pulse {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.9;
+  }
+}
+
+.m-event {
+  font-size: 3vmin;
+  letter-spacing: 0.4vmin;
+  text-transform: uppercase;
+  color: #7f9bb6;
+  min-height: 3.6vmin;
+}
+
+.m-placeholder .m-caption {
+  font-size: 7vmin;
+  font-weight: 700;
+  line-height: 1.15;
+  max-width: 90vw;
+}
+
+.m-vcaption {
+  position: absolute;
+  z-index: 3;
+  left: 5vw;
+  right: 5vw;
+  bottom: 6vh;
+  text-align: center;
+  font-size: 5vmin;
+  font-weight: 700;
+  text-shadow: 0 0.3vmin 1.2vmin #000;
+  opacity: 0;
+  transition: opacity 150ms linear;
+}
+
+.m-vcaption.on {
+  opacity: 1;
+}
+
+.m-status {
+  position: absolute;
+  z-index: 4;
+  top: 2vmin;
+  right: 3vmin;
+  font-size: 2.4vmin;
+  color: #7f9bb6;
+}
+
+.m-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2vmin;
+  border: 0;
+  cursor: pointer;
+  color: #e8eef5;
+  background: rgba(13, 18, 24, 0.94);
+  font-family: inherit;
+}
+
+.m-overlay-title {
+  font-size: 6vmin;
+  font-weight: 700;
+}
+
+.m-overlay-sub {
+  font-size: 3vmin;
+  color: #7f9bb6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-pulse {
+    animation: none;
+  }
+}
