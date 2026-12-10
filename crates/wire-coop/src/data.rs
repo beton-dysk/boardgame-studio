@@ -17,6 +17,8 @@ use std::fmt;
 pub const WIRES_JSON: &str = include_str!("../data/wires.json");
 /// Built-in example missions.
 pub const MISSIONS_JSON: &str = include_str!("../data/missions.json");
+/// Built-in Christmas campaign missions (101+), tuned with `wire-sim`.
+pub const CHRISTMAS_MISSIONS_JSON: &str = include_str!("../data/christmas-missions.json");
 /// Built-in example equipment cards.
 pub const EQUIPMENT_JSON: &str = include_str!("../data/equipment.json");
 /// Built-in helper cards (one per player).
@@ -611,6 +613,20 @@ impl MissionSet {
     /// The built-in example missions (`data/missions.json`).
     pub fn builtin() -> MissionSet {
         MissionSet::from_json(MISSIONS_JSON).expect("built-in missions.json is valid")
+    }
+
+    /// The Christmas campaign (`data/christmas-missions.json`, numbers 101+).
+    pub fn christmas() -> MissionSet {
+        MissionSet::from_json(CHRISTMAS_MISSIONS_JSON)
+            .expect("built-in christmas-missions.json is valid")
+    }
+
+    /// Every mission a room or a lab run can pick: the built-in examples,
+    /// then the Christmas campaign.
+    pub fn available() -> MissionSet {
+        let mut set = MissionSet::builtin();
+        set.missions.extend(MissionSet::christmas().missions);
+        set
     }
 
     /// Parses and validates a missions file.
