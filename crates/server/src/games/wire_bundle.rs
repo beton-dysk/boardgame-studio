@@ -201,7 +201,7 @@ pub(crate) struct WireCatalog {
 
 impl WireCatalog {
     pub fn builtin() -> Self {
-        let missions = MissionSet::builtin();
+        let missions = MissionSet::available();
         Self { built_in_count: missions.missions.len(), missions, published_deck: None, component_decks: HashMap::new(), published_decks: HashMap::new() }
     }
 }

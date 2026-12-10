@@ -4,7 +4,9 @@
 
 use engine::Game;
 use serde_json::{json, Value};
-use wire_coop::data::{EQUIPMENT_JSON, HELPERS_JSON, MISSIONS_JSON, WIRES_JSON};
+use wire_coop::data::{
+    CHRISTMAS_MISSIONS_JSON, EQUIPMENT_JSON, HELPERS_JSON, MISSIONS_JSON, WIRES_JSON,
+};
 use wire_coop::{Config, EquipmentSet, HelperSet, MissionSet, Registry, WireCoop};
 
 const HELPERS_SCHEMA: &str = include_str!("../data/schema/helpers.schema.json");
@@ -172,6 +174,7 @@ fn built_in_data_and_the_schema_examples_validate_and_load() {
     let helpers = schema(HELPERS_SCHEMA);
     assert!(valid(&wires, WIRES_JSON));
     assert!(valid(&missions, MISSIONS_JSON));
+    assert!(valid(&missions, CHRISTMAS_MISSIONS_JSON));
     assert!(valid(&equipment, EQUIPMENT_JSON));
     assert!(valid(&helpers, HELPERS_JSON));
     for ex in helpers["examples"].as_array().unwrap() {

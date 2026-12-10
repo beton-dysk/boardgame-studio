@@ -256,7 +256,9 @@ The five built-in helpers (`helper-sapper`, `-dispatcher`, `-electrician`, `-ins
 
 ### Built-in missions
 
-The nine built-in missions are numbered and have a Polish title and mission card (ids and numbers: `example-basic` 1 "Pierwsze cięcie", `-short` 2 "Krótka seria", `-neutral` 3 "Kable bez numeru", `-hazard` 4 "Pole minowe", `-ordered` 5 "Po kolei", `-silent` 6 "Cisza w eterze", `-blind-tokens` 7 "Ślepe żetony", `-countdown` 8 "Wyścig z czasem", `-adjacent` 9 "Niepewne znaki": the `mark_value: adjacent` rule).
+The Christmas campaign (`data/christmas-missions.json`, missions 101-111, ids `xmas-*`) is built in too: `MissionSet::christmas()`, and `MissionSet::available()` (examples plus campaign) is what the server and the lab offer. `wire-sim` still defaults to the nine examples; pass `--missions-file crates/wire-coop/data/christmas-missions.json` for the campaign. Win rates and Polish card texts: `docs/christmas-missions.md`.
+
+The nine built-in example missions are numbered and have a Polish title and mission card (ids and numbers: `example-basic` 1 "Pierwsze cięcie", `-short` 2 "Krótka seria", `-neutral` 3 "Kable bez numeru", `-hazard` 4 "Pole minowe", `-ordered` 5 "Po kolei", `-silent` 6 "Cisza w eterze", `-blind-tokens` 7 "Ślepe żetony", `-countdown` 8 "Wyścig z czasem", `-adjacent` 9 "Niepewne znaki": the `mark_value: adjacent` rule).
 
 **To add content:** write a missions and/or equipment file, then run `wire-sim --missions-file my-missions.json --equipment-file my-cards.json --equipment my-lens --mission my-mission` (or `--compare`). In code, `Config { registry, mission, equipment, helpers }` takes them too (`Config::new(mission).with_equipment(cards)`, with the built-in helpers).
 
