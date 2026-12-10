@@ -154,6 +154,44 @@ async fn controller_requires_auth() {
 }
 
 #[tokio::test]
+async fn login_cookie_authorizes_mission_routes() {
+    let (state, _) = spawn(settings(true, None)).await;
+    let res = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/lab/login")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "password": PASSWORD }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let set_cookie = res
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.contains("Path=/api;"), "{set_cookie}");
+    let cookie = set_cookie.split(';').next().unwrap().to_string();
+    let res = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/mission/sessions")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn controller_routes_are_404_without_lab() {
     let (state, _) = spawn(settings(false, None)).await;
     let (status, _, _) = http(&state, "POST", "/api/mission/sessions", true).await;
