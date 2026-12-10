@@ -742,45 +742,56 @@ fn unauthorized() -> Response {
     .into_response()
 }
 
-async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+/// Checks the lab password (header) or session cookie. `Err` carries the
+/// response to send: 404 without a lab, 401, or 429 when throttled.
+pub(crate) fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     let Some(lab) = state.lab() else {
-        return not_found().await;
+        return Err(not_found_response());
     };
     let inner = &lab.inner;
-    let headers = req.headers();
     let cookie = cookie_value(headers, SESSION_COOKIE);
     // A valid session always passes, so an attacker burning the failure
     // budget cannot lock out a logged-in user.
     if cookie.is_some_and(|t| inner.session_ok(t)) {
-        return next.run(req).await;
+        return Ok(());
     }
     if inner.throttled() {
-        return LabError::new(
+        return Err(LabError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
             "too many failed attempts, wait a minute",
         )
-        .into_response();
+        .into_response());
     }
     match headers.get(PASSWORD_HEADER) {
-        Some(p) if inner.password_ok(p.as_bytes()) => {}
+        Some(p) if inner.password_ok(p.as_bytes()) => Ok(()),
         Some(_) => {
             inner.record_fail();
-            return unauthorized();
+            Err(unauthorized())
         }
         None => {
             // No credentials at all is not a guess; a bad cookie is.
             if cookie.is_some() {
                 inner.record_fail();
             }
-            return unauthorized();
+            Err(unauthorized())
         }
     }
-    next.run(req).await
+}
+
+async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    match authorize(&state, req.headers()) {
+        Ok(()) => next.run(req).await,
+        Err(r) => r,
+    }
+}
+
+fn not_found_response() -> Response {
+    LabError::new(StatusCode::NOT_FOUND, "not_found", "unknown API path").into_response()
 }
 
 async fn not_found() -> Response {
-    LabError::new(StatusCode::NOT_FOUND, "not_found", "unknown API path").into_response()
+    not_found_response()
 }
 
 #[derive(Deserialize)]

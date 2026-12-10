@@ -18,7 +18,9 @@
 //! - `BUILD_ID`: identifies the build in lab runs (default: baked in at
 //!   compile time),
 //! - `CARD_BUNDLE_FILE`: card-forge bundle with the `civ-draft` building
-//!   cards; unset or empty = the built-in cards.
+//!   cards; unset or empty = the built-in cards,
+//! - `MISSION_MEDIA_DIR`: directory served at `/media/mission/*`,
+//! - `OPENAI_API_KEY`: enables `POST /api/mission/realtime/token`.
 
 use server::lab::{default_build_id, default_threads, LabSettings};
 use server::{router, AppState, Settings};
@@ -83,6 +85,13 @@ async fn main() -> std::io::Result<()> {
         wire_mission_bundle: std::env::var_os("WIRE_MISSION_BUNDLE_FILE")
             .filter(|f| !f.is_empty())
             .map(PathBuf::from),
+        mission_media_dir: std::env::var_os("MISSION_MEDIA_DIR")
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from),
+        openai_api_key: std::env::var("OPENAI_API_KEY")
+            .ok()
+            .filter(|k| !k.is_empty()),
+        ..Settings::default()
     };
     let state = AppState::new(settings.clone());
     tokio::spawn(state.clone().reap_forever(Duration::from_secs(300)));
