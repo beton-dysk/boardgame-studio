@@ -10,6 +10,7 @@
 pub mod cards;
 pub mod games;
 pub mod lab;
+pub mod mission;
 pub mod protocol;
 pub mod room;
 mod ws;
@@ -60,6 +61,12 @@ pub struct Settings {
     pub card_bundle: Option<PathBuf>,
     /// Card Forge bundle supplying extra wire-coop missions.
     pub wire_mission_bundle: Option<PathBuf>,
+    /// Directory served at `/media/mission/*` (mp4/mp3 reaction clips).
+    pub mission_media_dir: Option<PathBuf>,
+    /// `OPENAI_API_KEY`: enables the realtime token endpoint.
+    pub openai_api_key: Option<String>,
+    /// Base URL of the OpenAI API (overridable for tests).
+    pub openai_base_url: String,
 }
 
 impl Default for Settings {
@@ -72,6 +79,9 @@ impl Default for Settings {
             lab: None,
             card_bundle: None,
             wire_mission_bundle: None,
+            mission_media_dir: None,
+            openai_api_key: None,
+            openai_base_url: "https://api.openai.com".into(),
         }
     }
 }
@@ -82,6 +92,7 @@ struct Inner {
     next_conn: AtomicU64,
     lab: Option<lab::Lab>,
     cards: CardSource,
+    missions: mission::session::Sessions,
 }
 
 /// Shared server state.
@@ -107,6 +118,7 @@ impl AppState {
             lab,
             cards,
             settings,
+            missions: mission::session::Sessions::default(),
             rooms: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
         }))
@@ -119,6 +131,11 @@ impl AppState {
     /// The simulation lab, if enabled.
     pub fn lab(&self) -> Option<&lab::Lab> {
         self.0.lab.as_ref()
+    }
+
+    /// Interactive mission sessions.
+    pub fn missions(&self) -> &mission::session::Sessions {
+        &self.0.missions
     }
 
     fn next_conn_id(&self) -> u64 {
@@ -186,7 +203,7 @@ impl AppState {
         let mut rooms = lock(&self.0.rooms);
         let before = rooms.len();
         rooms.retain(|_, r| lock(r).last_active().elapsed() < idle);
-        before - rooms.len()
+        before - rooms.len() + self.0.missions.reap(idle)
     }
 
     /// Removes idle rooms periodically, forever.
@@ -271,7 +288,17 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(ws_upgrade))
         .fallback(api_not_found);
     let api = api.nest("/lab", lab::router(&state));
+    let api = api.nest("/mission", mission::routes::router());
     let mut app = Router::new().nest("/api", api);
+    // Mission media: always answered here (404 for missing files), so the
+    // SPA fallback never serves index.html for a media URL.
+    app = match &state.settings().mission_media_dir {
+        Some(dir) => app.nest_service("/media/mission", ServeDir::new(dir)),
+        None => app.route(
+            "/media/mission/{*path}",
+            get(|| async { StatusCode::NOT_FOUND }),
+        ),
+    };
     if let Some(dir) = &state.settings().static_dir {
         let index = dir.join("index.html");
         if index.is_file() {

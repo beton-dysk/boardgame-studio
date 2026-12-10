@@ -152,6 +152,8 @@ Errors use the same body as the WebSocket [`error`](#error) message: `{"type": "
 5. Each acting seat sends `act`. What a step is depends on the game. In `civ-draft` all seats choose at the same time and the step resolves once every acting human and bot has chosen (bots choose at once). In `wire-coop` the seats take turns, one action per `act`, and bots move one at a time after a short pause. Each connected seat then gets a fresh `state`.
 6. When the game ends, every seat gets a final `state` and `game_over`.
 
+The interactive table mission has its own WebSocket and REST routes under `/api/mission`: see `docs/mission-protocol.md`.
+
 The server pings the socket every 25 s. Rooms are removed after `ROOM_IDLE_HOURS` (default 6) without any activity. Messages larger than 16 KiB are refused.
 
 ### Client → server

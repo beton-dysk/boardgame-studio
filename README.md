@@ -29,6 +29,19 @@ npm --prefix web test       # vitest
 npm --prefix web run dev    # proxies /api to cargo run -p server on :8080
 ```
 
+## Interactive table mission
+
+`/mission/tv` plays reaction clips on a TV; `/mission/controller` runs on a phone (game-master panel, optional microphone). The protocol is in `docs/mission-protocol.md`.
+
+One-time setup on the NAS (the compose file bind-mounts it read-only; Docker would otherwise create it as root):
+
+```sh
+mkdir -p /share/Container/stacks/ops/boardgame-studio/mission-media
+chown 1000:100 /share/Container/stacks/ops/boardgame-studio/mission-media
+```
+
+Drop mp4/mp3 files there; they are served at `/media/mission/*` without a rebuild. The GitHub Secret `OPENAI_API_KEY` enables the microphone (without it the controller still works manually). The controller needs the lab password (`STUDIO_PASSWORD`).
+
 ## Create a new project from this template
 
 Use `/lab:new-project <name> "<description>"` in Claude Code, or `lab new-project` from the stacks repository. It creates the repository from this template and replaces the APP_NAME / DESCRIPTION placeholders. Then it deploys to `https://<name>.osabosa.pl`.

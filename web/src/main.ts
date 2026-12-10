@@ -106,6 +106,14 @@ function isLabPath(): boolean {
   return /^\/lab\/?$/.test(location.pathname);
 }
 
+function isMissionTvPath(): boolean {
+  return /^\/mission\/tv\/?$/.test(location.pathname);
+}
+
+function isMissionControllerPath(): boolean {
+  return /^\/mission\/controller\/?$/.test(location.pathname);
+}
+
 function roomCodeFromPath(): string | null {
   const m = /^\/r\/([A-Za-z0-9]{5})\/?$/.exec(location.pathname);
   return m ? m[1].toUpperCase() : null;
@@ -256,6 +264,15 @@ function render(): void {
   const hand = root.querySelector('.hand')?.scrollLeft ?? 0;
   if (isLabPath()) {
     renderLab(root);
+    return;
+  }
+  if (isMissionTvPath()) {
+    // The TV page owns the whole screen and redraws itself; render it once per navigation.
+    if (!root.querySelector('.mission-tv')) void import('./mission/tv').then((m) => m.renderTv(root));
+    return;
+  }
+  if (isMissionControllerPath()) {
+    if (!root.querySelector('.mc')) void import('./mission/controller').then((m) => m.renderController(root));
     return;
   }
   leaveLab();
