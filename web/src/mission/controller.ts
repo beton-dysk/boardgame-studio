@@ -9,7 +9,8 @@ import {
   simDeclare, simInquiry, simResolve, trigger,
 } from './controller-actions';
 import { loadConfig } from './media-config';
-import { createMicBridge, type MicStatus } from './mic';
+import type { MicStatus } from './mic';
+import { createMicBridge } from './realtime';
 import { MissionSocket } from './net';
 import type { MissionClientMsg, MissionServerMsg, MissionState, PendingAction } from './protocol';
 
@@ -38,7 +39,8 @@ class Controller {
   private summary = '';
   private connected = false;
   private lastResult = '';
-  private mic = createMicBridge();
+  private mic = createMicBridge({ send: (m) => this.socket?.send(m) ?? false });
+  private transcript = '';
   private micStatus: MicStatus = 'idle';
   private micDetail = '';
   private scenes: string[] = [];
@@ -57,6 +59,10 @@ class Controller {
     this.mic.onStatus((s, d) => {
       this.micStatus = s;
       this.micDetail = d ?? '';
+      this.drawMic();
+    });
+    this.mic.onTranscript((t) => {
+      this.transcript = t;
       this.drawMic();
     });
   }
@@ -129,6 +135,7 @@ class Controller {
   }
 
   private onMessage(m: MissionServerMsg): void {
+    this.mic.handleServerMessage(m);
     if (m.type === 'state') {
       this.state = m.state;
       this.summary = m.summary;
@@ -181,11 +188,19 @@ class Controller {
   }
 
   private drawMic(): void {
-    const active = this.micStatus === 'listening' || this.micStatus === 'connecting';
+    const st = this.micStatus;
+    const buttons =
+      st === 'listening'
+        ? [btn('Pauza', () => this.mic.pause(), 'primary'), btn('Stop', () => this.mic.stop())]
+        : st === 'paused'
+          ? [btn('Wznów', () => this.mic.resume(), 'primary'), btn('Stop', () => this.mic.stop())]
+          : st === 'connecting'
+            ? [btn('Stop', () => this.mic.stop())]
+            : [btn('Start', () => void this.mic.start(), 'primary')];
     this.micEl.replaceChildren(
-      // MIC AREA: handlers call the MicBridge (mic.ts); the realtime implementation is plugged in there.
-      btn(active ? 'Wstrzymaj' : 'Start', () => (active ? this.mic.stop() : void this.mic.start()), 'primary'),
-      h('p.mc-note', MIC_TEXT[this.micStatus], this.micDetail && ` – ${this.micDetail}`),
+      ...buttons,
+      h('p.mc-note', MIC_TEXT[st], this.micDetail && ` – ${this.micDetail}`),
+      this.transcript && h('p.mc-note', `„${this.transcript}”`),
     );
   }
 
