@@ -10,6 +10,7 @@
 pub mod cards;
 pub mod games;
 pub mod lab;
+pub mod mission;
 pub mod protocol;
 pub mod room;
 mod ws;
