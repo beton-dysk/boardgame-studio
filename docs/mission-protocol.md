@@ -110,6 +110,23 @@ Sessions are in memory and expire like rooms (`ROOM_IDLE_HOURS`).
 
 The Polish instructions tell the model to be listen-only: never answer in prose or voice, only call tools. After a `register_inquiry`, if nobody says "nie"/"pudło" and the table moves on, it calls `resolve_turn(success=true)` without extra arguments (a silent success). A "nie"/"pudło" gives `resolve_turn(success=false)`. Tools are Realtime API function tools (`type:"function"`, `name`, `description`, `parameters`).
 
+## Server settings and NAS setup
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MISSION_MEDIA_DIR` | unset | Directory served at `/media/mission/*`. Unset or missing files give `404` (never `index.html`). |
+| `OPENAI_API_KEY` | unset | Enables `POST /api/mission/realtime/token`; unset gives `503 no_openai_key`. Comes from the GitHub Secret `OPENAI_API_KEY` packed into `.env` on deploy. |
+| `LAB_PASSWORD` | unset | Controller routes (`role=controller`, session creation, token) use the lab auth; unset gives `404` like the lab. |
+
+On the NAS, once (compose bind-mounts it read-only at the same path):
+
+```sh
+mkdir -p /share/Container/stacks/ops/boardgame-studio/mission-media
+chown 1000:100 /share/Container/stacks/ops/boardgame-studio/mission-media
+```
+
+At most 200 sessions are kept; idle ones are removed with the rooms. The SPA fallback serves `index.html` for `/mission/tv` and `/mission/controller`.
+
 ## Media
 
 The server serves `/media/mission/*` from `MISSION_MEDIA_DIR` when set (host bind `/share/Container/stacks/ops/${APP_NAME}/mission-media`, read-only), so mp4/mp3 files can be dropped on the NAS without a rebuild. In dev, Vite serves `web/public/media/mission/`. An optional `/media/mission/config.json` merges over the built-in config. Media files are never committed.
