@@ -21,7 +21,7 @@ Run the tests with `cargo test --workspace`. Run the server locally with `cargo 
 
 ## Web client
 
-`web/` is the mobile web client (TypeScript + Vite, Polish UI): create a room with bots, share `/r/<code>`, play on a phone, see the score table. Card, wonder board and token graphics come at runtime from the card-forge embed module (decks `9tg`, `9tg-wonders`, `9tg-tokens`, with a style switch); set `VITE_CARD_FORGE_URL` at build time to use another card-forge site. Without card-forge the client shows a plain text rendering.
+`web/` is the mobile web client (TypeScript + Vite, Polish UI): create a room with bots, share `/r/<code>`, play on a phone, see the score table. Card, wonder board and token graphics come at runtime from the card-forge embed module (the card-forge game decks `dziewiec-twarzy-grupy-buildings`, `-wonders`, `-tokens`, with a style switch); set `VITE_CARD_FORGE_URL` at build time to use another card-forge site. Without card-forge the client shows a plain text rendering.
 
 ```sh
 npm --prefix web ci
