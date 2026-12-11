@@ -12,7 +12,7 @@
 
 #include "config.h"
 
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.1.1"
 #define ONBOARD_LED 2
 #define BL_CHANNEL 0
 #define PWM_FREQ 5000
@@ -126,22 +126,52 @@ static String hexAddr(uint8_t a) {
   return String(b);
 }
 
-static void initLcd() {
-  Wire.begin(21, 22);
-  scanI2c();
-  lcdAddr = 0;
+// Last lcd state received from the panel, re-applied after a late LCD init.
+static String lastLines[2];
+static bool haveLcdState = false;
+static bool lcdOnBus = false;  // LCD address present in the latest scan
+
+static void applyLcdState() {
+  if (!lcd || !haveLcdState) return;
+  lcdLine(0, lastLines[0]);
+  lcdLine(1, lastLines[1]);
+  applyBacklight();
+}
+
+// Picks the LCD address from the latest scan and creates the display object.
+// Returns true when the LCD was newly initialized. An existing object is kept
+// (never deleted); only lcdOnBus is updated.
+static bool detectLcd() {
+  uint8_t addr = 0;
   for (uint8_t a : i2cFound)
-    if (a == 0x27 || a == 0x3F) { lcdAddr = a; break; }
-  if (!lcdAddr && !i2cFound.empty()) lcdAddr = i2cFound[0];
-  if (!lcdAddr) {
-    Serial.println("No I2C device found: LCD disabled, check wiring");
-    return;
+    if (a == 0x27 || a == 0x3F) { addr = a; break; }
+  if (!addr && !i2cFound.empty()) addr = i2cFound[0];
+  if (lcd) {
+    lcdOnBus = false;
+    for (uint8_t a : i2cFound)
+      if (a == lcdAddr) lcdOnBus = true;
+    if (!lcdOnBus) Serial.printf("LCD %s missing in scan\n", hexAddr(lcdAddr).c_str());
+    return false;
   }
+  if (!addr) {
+    Serial.println("No I2C device found: LCD disabled, check wiring");
+    return false;
+  }
+  lcdAddr = addr;
+  lcdOnBus = true;
   Serial.printf("LCD at %s\n", hexAddr(lcdAddr).c_str());
   lcd = new LiquidCrystal_I2C(lcdAddr, 16, 2);
   lcd->init();
   lcd->backlight();
   lcd->clear();
+  applyLcdState();
+  return true;
+}
+
+static void initLcd() {
+  Wire.begin(21, 22);
+  scanI2c();
+  detectLcd();
 }
 
 // ---------- pins ----------
@@ -232,7 +262,7 @@ static bool sendReport(WiFiClientSecure &client, const String &msg) {
     doc["rssi"] = WiFi.RSSI();
     doc["uptime_s"] = (uint32_t)(millis() / 1000);
     doc["applied_rev"] = appliedRev;
-    if (lcdAddr) doc["lcd_addr"] = hexAddr(lcdAddr);
+    if (lcdAddr && lcdOnBus) doc["lcd_addr"] = hexAddr(lcdAddr);
     JsonArray i2c = doc["i2c"].to<JsonArray>();
     for (uint8_t a : i2cFound) i2c.add(hexAddr(a));
     JsonArray inputs = doc["inputs"].to<JsonArray>();
@@ -303,9 +333,12 @@ static void runAction(const char *kind) {
     lastMsg = "blink done";
   } else if (!strcmp(kind, "i2c_scan")) {
     scanI2c();
+    bool fresh = detectLcd();
     String s;
     for (uint8_t a : i2cFound) s += hexAddr(a) + " ";
     lastMsg = "i2c: " + (s.length() ? s : String("none"));
+    if (fresh) lastMsg += "(LCD initialized)";
+    else if (lcd && !lcdOnBus) lastMsg += "(LCD " + hexAddr(lcdAddr) + " missing)";
   } else if (!strcmp(kind, "reboot")) {
     lcdStatus("Rebooting...", "");
     delay(300);
@@ -318,13 +351,14 @@ static void runAction(const char *kind) {
 static void applyState(JsonObjectConst st) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   JsonObjectConst l = st["lcd"];
-  if (!l.isNull() && lcd) {
+  if (!l.isNull()) {
     JsonArrayConst lines = l["lines"];
-    lcdLine(0, String((const char *)(lines[0] | "")));
-    lcdLine(1, String((const char *)(lines[1] | "")));
+    lastLines[0] = String((const char *)(lines[0] | ""));
+    lastLines[1] = String((const char *)(lines[1] | ""));
     backlightOn = l["backlight"] | true;
     brightness = constrain((int)(l["brightness"] | 255), 0, 255);
-    applyBacklight();
+    haveLcdState = true;
+    applyLcdState();
   }
   JsonArrayConst pins = st["pins"];
   if (!pins.isNull()) applyPins(pins);
@@ -384,7 +418,18 @@ void setup() {
   xTaskCreatePinnedToCore(reportTask, "report", 12288, nullptr, 1, nullptr, 0);
 }
 
+static uint32_t lastLcdScanMs = 0;
+
 void loop() {
+  if (!lcd && millis() - lastLcdScanMs >= 5000) {
+    lastLcdScanMs = millis();
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    scanI2c();
+    bool fresh = detectLcd();
+    if (fresh) lastMsg = "LCD detected at " + hexAddr(lcdAddr);
+    xSemaphoreGive(mtx);
+    if (fresh) sendReport(pollClient, "");
+  }
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("Wi-Fi lost, reconnecting");
     connectWifi();
