@@ -1,14 +1,9 @@
 // Join engine ids to card-forge deck cards. Pure functions, no DOM.
 //
-// The decks are those of the card-forge game (GAME_DECKS), or the legacy ones
-// (LEGACY_DECKS) when the game's decks are not published (chooseDecks).
+// The decks are those of the card-forge game (GAME_DECKS).
 //
-// - Building cards (`cards` deck): decks written by
-//   crates/civ-draft/tools/gen_deck.py hold one card per copy with the id
-//   `<key slug>-<roman age, lowercase>-<min players>` (deckCardId). Older decks
-//   are joined on the `effect` field (= key slug); when the deck holds several
-//   copies, the one whose `age` ('I'/'II'/'III') and `players` ('3+', '4+', …)
-//   match wins.
+// - Building cards (`cards` deck): one card per copy with the id
+//   `<key slug>-<roman age, lowercase>-<min players>` (deckCardId).
 // - Wonder boards (`wonders` deck): card id `<wonder key slug>-<a|b>`.
 // - Tokens (`tokens` deck): coin-1, coin-3, victory-1/3/5, defeat-1.
 
@@ -17,9 +12,6 @@ import type { CardDef, WonderDef } from './types';
 /** Fields of a building deck card that the join reads. */
 export interface DeckCard {
   id: string;
-  effect?: string;
-  age?: string;
-  players?: string;
   name?: string;
   [field: string]: unknown;
 }
@@ -35,32 +27,17 @@ export const GAME_DECKS: DeckSet = {
   wonders: 'dziewiec-twarzy-grupy-wonders',
   tokens: 'dziewiec-twarzy-grupy-tokens',
 };
-export const LEGACY_DECKS: DeckSet = { cards: '9tg', wonders: '9tg-wonders', tokens: '9tg-tokens' };
 
-/**
- * The deck set to use: the game's decks when all three load, else the legacy
- * ones (never a mix, their style ids differ). Rejects when neither loads.
- */
+/** The game's decks; rejects when one of them does not load (the client then shows its text rendering). */
 export async function chooseDecks<T>(load: (id: string) => Promise<T>): Promise<{ decks: DeckSet; cards: T }> {
-  const loadSet = async (decks: DeckSet) => {
-    const [cards] = await Promise.all([load(decks.cards), load(decks.wonders), load(decks.tokens)]);
-    return { decks, cards };
-  };
-  try {
-    return await loadSet(GAME_DECKS);
-  } catch {
-    return loadSet(LEGACY_DECKS);
-  }
+  const [cards] = await Promise.all([load(GAME_DECKS.cards), load(GAME_DECKS.wonders), load(GAME_DECKS.tokens)]);
+  return { decks: GAME_DECKS, cards };
 }
 
-/** The same style under its other id (legacy decks say 'basic', the game's decks 'podstawowy'). */
-const STYLE_ALIASES: Record<string, string> = { basic: 'podstawowy', podstawowy: 'basic' };
-
-/** The style to show for a stored preference: itself, its alias, else the first one. */
+/** The style to show for a stored preference: itself, else the first one. */
 export function resolveStyle(stored: string, styles: readonly { id: string }[]): string {
   const has = (id: string | undefined) => styles.some((s) => s.id === id);
   if (has(stored)) return stored;
-  if (has(STYLE_ALIASES[stored])) return STYLE_ALIASES[stored];
   return styles[0]?.id ?? '';
 }
 
@@ -78,44 +55,19 @@ export function romanAge(age: number): string {
   return ROMAN[age - 1] ?? String(age);
 }
 
-/** '4+' → 4; anything else → NaN. */
-function minPlayers(players: string | undefined): number {
-  const m = /^\s*(\d+)\s*\+?\s*$/.exec(players ?? '');
-  return m ? Number(m[1]) : NaN;
-}
-
 /**
  * Deterministic deck card id of one copy of an engine card, e.g.
- * `timber-yard-i-3` (same rule as tools/gen_deck.py).
+ * `timber-yard-i-3` (same rule as tools/cardforge_bundle.py).
  */
 export function deckCardId(c: CardDef, players: number): string {
   return `${slug(c.key)}-${romanAge(c.age).toLowerCase()}-${players}`;
 }
 
-/**
- * The deck card for an engine card. First the deterministic id of its lowest
- * copy (deckCardId), then, for older decks: same effect, age and a
- * `players` value listed in the engine card's `min_players` (the lowest such
- * copy, so the choice is stable), then same effect and age, then same effect.
- * `null` when the deck has no card with this effect.
- */
+/** The deck card for an engine card: the one with the deterministic id of its lowest copy, else `null`. */
 export function deckCardFor(c: CardDef, deckCards: readonly DeckCard[]): DeckCard | null {
-  if (c.min_players.length) {
-    const id = deckCardId(c, Math.min(...c.min_players));
-    const byId = deckCards.find((d) => d.id === id);
-    if (byId) return byId;
-  }
-  const effect = slug(c.key);
-  const same = deckCards.filter((d) => d.effect === effect);
-  if (same.length === 0) return null;
-  const age = romanAge(c.age);
-  const sameAge = same.filter((d) => d.age === age);
-  const exact = sameAge
-    .map((d) => ({ d, n: minPlayers(d.players) }))
-    .filter(({ n }) => c.min_players.includes(n))
-    .sort((a, b) => a.n - b.n);
-  if (exact.length) return exact[0].d;
-  return sameAge[0] ?? same[0];
+  if (!c.min_players.length) return null;
+  const id = deckCardId(c, Math.min(...c.min_players));
+  return deckCards.find((d) => d.id === id) ?? null;
 }
 
 /** Index of engine card id → deck card id, built once per loaded deck. */

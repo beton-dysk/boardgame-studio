@@ -6,9 +6,6 @@ use civ_draft::{Action, CivDraft, Payment, ScoreBreakdown, View};
 use engine::PlayerId;
 use serde::{Deserialize, Serialize};
 
-/// Game id of `civ-draft` (the default game of a room).
-pub const RULESET_CIV_DRAFT: &str = crate::games::CIV_DRAFT;
-
 /// How a build is paid, in a [`Move`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

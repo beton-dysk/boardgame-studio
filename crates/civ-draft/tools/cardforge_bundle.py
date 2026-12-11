@@ -11,7 +11,7 @@ effect types, element types and their cards. Looks (designs, slots, art) are
 not part of it.
 
 `to-bundle` joins data/cards.json and data/resources.json with the theme
-dictionary of tools/gen_deck.py (JSON, or YAML when PyYAML is installed; the
+dictionary of this tool (JSON, or YAML when PyYAML is installed; the
 real one is private and NEVER committed) and writes the bundle. `from-bundle`
 reads a bundle (e.g. exported from the studio after editing) and writes
 cards.json in the committed format. to-bundle then from-bundle reproduces
@@ -41,14 +41,24 @@ The bundle has:
                 an `icons` field: card-forge has no multi-choice field kind)
                 and effects. One card per copy (one per `min_players` value)
                 with the id `<key slug>-<roman age, lowercase>-<min players>`
-                as in gen_deck.py; chain_to lists every copy of each target.
+                as `card_id`; chain_to lists every copy of each target.
 
 from-bundle groups the cards by (key, age) in bundle order: the order of the
 groups gives the numeric ids, the copies give `min_players` (sorted), and
 chain_to maps back to numeric ids. Copies of one card must agree on everything
 but `players`.
 
-Dictionary sections used besides those of gen_deck.py (all optional):
+Dictionary sections (all optional; a missing entry falls back to the English
+key and is reported on stderr):
+
+    cards:       {card key: name}
+    resources:   {resource name: {label, icon}}      (coin included)
+    symbols:     {science symbol: {label, icon}}
+    categories:  {category: label}
+    labels:      {side / scope / counter kind: label}
+    effects:     {effect type: template}   (plus `produce_untradeable`)
+
+More sections used by the bundle:
 
     game:        {id, name, description, styles}   bundle header; styles as in
                  card-forge game.yaml (default: {podstawowy: {label: Podstawowy}})
@@ -63,7 +73,7 @@ Dictionary sections used besides those of gen_deck.py (all optional):
       effects:   {effect type: {label, text, params: {param id: label}}}
 
 An effect type's `text` is card-forge rich text with `{param}` placeholders.
-Without `bundle.effects.<type>.text` the gen_deck.py template `effects.<type>`
+Without `bundle.effects.<type>.text` the dictionary template `effects.<type>`
 is used when each of its placeholders is a parameter; otherwise the effect has
 no text (card-forge then shows its label and parameters) and the tool says so
 on stderr. Both commands check the bundle against the card-forge format (the
@@ -78,9 +88,7 @@ from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
 DATA_DIR = TOOLS_DIR.parent / "data"
-sys.path.insert(0, str(TOOLS_DIR))  # gen_deck.py next to this file (-I drops the script dir)
-
-from gen_deck import ROMAN, Theme, card_id, load_dictionary  # noqa: E402
+ROMAN = ["I", "II", "III"]
 
 FORMAT = "card-forge-game/1"
 ELEMENT = "buildings"
@@ -90,6 +98,68 @@ SIDES = ["left", "right"]
 SCOPES = ["self", "neighbours", "self_and_neighbours"]
 COUNTER_KINDS = ["wonder_stages", "defeat_tokens"]
 DEFAULT_STYLES = {"podstawowy": {"label": "Podstawowy"}}
+
+
+def slug(key):
+    """Lowercase; every run of non-alphanumerics becomes one '-' (as web/src/theme.ts)."""
+    return re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+
+
+def card_id(card, players):
+    return f"{slug(card['key'])}-{ROMAN[card['age'] - 1].lower()}-{players}"
+
+
+def load_dictionary(path):
+    text = Path(path).read_text(encoding="utf-8")
+    if path.lower().endswith((".yaml", ".yml")):
+        try:
+            import yaml  # optional: only needed for YAML dictionaries
+        except ImportError:
+            sys.exit("cardforge_bundle: reading a YAML dictionary needs PyYAML (or pass a JSON file)")
+        data = yaml.safe_load(text)
+    else:
+        data = json.loads(text)
+    if not isinstance(data, dict):
+        sys.exit(f"cardforge_bundle: {path}: the dictionary must be a mapping")
+    return data
+
+
+class Theme:
+    """Dictionary lookups that fall back to the English key and record what is missing."""
+
+    def __init__(self, dictionary):
+        self.d = dictionary
+        self.missing = set()
+
+    def _get(self, section, key):
+        value = (self.d.get(section) or {}).get(key)
+        if value is None:
+            self.missing.add(f"{section}.{key}")
+        return value
+
+    def label(self, section, key):
+        value = self._get(section, key)
+        if isinstance(value, dict):
+            value = value.get("label")
+            if value is None:
+                self.missing.add(f"{section}.{key}.label")
+        return key if value is None else str(value)
+
+    def icon(self, section, key):
+        value = self._get(section, key)
+        icon = value.get("icon") if isinstance(value, dict) else None
+        if isinstance(value, dict) and icon is None:
+            self.missing.add(f"{section}.{key}.icon")
+        return key if icon is None else str(icon)
+
+    def template(self, effect_type, variant=None):
+        effects = self.d.get("effects") or {}
+        if variant and variant in effects:
+            return str(effects[variant])
+        value = effects.get(effect_type)
+        if value is None:
+            self.missing.add(f"effects.{effect_type}")
+        return None if value is None else str(value)
 
 # Effect types: (param id, kind, variable, default label); `science_choice`
 # carries the symbols only as a display default (the rules give all of them).
@@ -428,7 +498,7 @@ def from_bundle(bundle, registry):
 
 
 def cards_json(cards):
-    """The committed format of data/cards.json (as tools/gen_cards.py writes it)."""
+    """The committed format of data/cards.json (as it was originally generated)."""
     return "[\n" + ",\n".join("  " + json.dumps(c, ensure_ascii=False) for c in cards) + "\n]\n"
 
 
