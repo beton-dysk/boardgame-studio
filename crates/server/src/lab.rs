@@ -22,7 +22,7 @@ use ::lab::{GameLab, GameRecord, Scenario, Schema, Summary};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -722,14 +722,16 @@ impl LabInner {
     }
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+/// All values of the cookie `name` (a browser may send several with
+/// different paths, most specific first).
+fn cookie_values<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|kv| kv.trim().split_once('='))
-        .find(|(k, _)| *k == name)
+        .filter(move |(k, _)| *k == name)
         .map(|(_, v)| v)
 }
 
@@ -749,10 +751,11 @@ pub(crate) fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Res
         return Err(not_found_response());
     };
     let inner = &lab.inner;
-    let cookie = cookie_value(headers, SESSION_COOKIE);
-    // A valid session always passes, so an attacker burning the failure
+    let has_cookie = cookie_values(headers, SESSION_COOKIE).next().is_some();
+    // A valid session always passes (any of the sent cookies: a stale
+    // legacy-path one may come first), so an attacker burning the failure
     // budget cannot lock out a logged-in user.
-    if cookie.is_some_and(|t| inner.session_ok(t)) {
+    if cookie_values(headers, SESSION_COOKIE).fold(false, |ok, t| inner.session_ok(t) | ok) {
         return Ok(());
     }
     if inner.throttled() {
@@ -771,7 +774,7 @@ pub(crate) fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Res
         }
         None => {
             // No credentials at all is not a guess; a bad cookie is.
-            if cookie.is_some() {
+            if has_cookie {
                 inner.record_fail();
             }
             Err(unauthorized())
@@ -797,6 +800,11 @@ async fn not_found() -> Response {
 #[derive(Deserialize)]
 struct Login {
     password: String,
+}
+
+/// Expires the cookie the lab used to set with `Path=/api/lab`.
+fn legacy_cookie_header() -> HeaderValue {
+    HeaderValue::from_static("lab_session=; Path=/api/lab; Max-Age=0; HttpOnly; SameSite=Strict")
 }
 
 fn cookie_header(headers: &HeaderMap, token: &str, max_age: u64) -> HeaderValue {
@@ -839,10 +847,13 @@ async fn login(
     }
     let token = inner.new_session();
     (
-        [(
-            header::SET_COOKIE,
-            cookie_header(&headers, &token, SESSION_TTL.as_secs()),
-        )],
+        AppendHeaders([
+            (
+                header::SET_COOKIE,
+                cookie_header(&headers, &token, SESSION_TTL.as_secs()),
+            ),
+            (header::SET_COOKIE, legacy_cookie_header()),
+        ]),
         Json(json!({"ok": true})),
     )
         .into_response()
@@ -852,11 +863,14 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(lab) = state.lab() else {
         return not_found().await;
     };
-    if let Some(t) = cookie_value(&headers, SESSION_COOKIE) {
+    for t in cookie_values(&headers, SESSION_COOKIE) {
         lab.inner.drop_session(t);
     }
     (
-        [(header::SET_COOKIE, cookie_header(&headers, "", 0))],
+        AppendHeaders([
+            (header::SET_COOKIE, cookie_header(&headers, "", 0)),
+            (header::SET_COOKIE, legacy_cookie_header()),
+        ]),
         Json(json!({"ok": true})),
     )
         .into_response()
