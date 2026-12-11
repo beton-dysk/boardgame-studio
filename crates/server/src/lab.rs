@@ -659,7 +659,7 @@ impl IntoResponse for LabError {
 // Password gate
 
 /// Constant-time byte comparison (the time depends on the lengths only).
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = a.len() ^ b.len();
     for i in 0..a.len().max(b.len()) {
         let x = a.get(i).copied().unwrap_or(0);

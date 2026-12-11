@@ -42,6 +42,10 @@ chown 1000:100 /share/Container/stacks/ops/boardgame-studio/mission-media
 
 Drop mp4/mp3 files there; they are served at `/media/mission/*` without a rebuild. The GitHub Secret `OPENAI_API_KEY` enables the microphone (without it the controller still works manually). The controller needs the lab password (`STUDIO_PASSWORD`).
 
+## ESP32 device API
+
+The GitHub Secret `DEVICE_TOKEN` enables `/api/devices*` (remote control of an ESP32 with an LCD by long-polling); without it those routes are 404. Contract: `docs/devices-api.md`.
+
 ## Create a new project from this template
 
 Use `/lab:new-project <name> "<description>"` in Claude Code, or `lab new-project` from the stacks repository. It creates the repository from this template and replaces the APP_NAME / DESCRIPTION placeholders. Then it deploys to `https://<name>.osabosa.pl`.
