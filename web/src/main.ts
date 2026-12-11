@@ -7,6 +7,7 @@ import './tokens.css';
 import './style.css';
 import './wire.css';
 import './lab.css';
+import './devices/devices.css';
 import { leaveLab, renderLab } from './lab';
 import { forge, type Forge } from './cardforge';
 import { loadCards } from './data';
@@ -104,6 +105,10 @@ function currentTab(): GameTab {
 
 function isLabPath(): boolean {
   return /^\/lab\/?$/.test(location.pathname);
+}
+
+function isDevicesPath(): boolean {
+  return /^\/devices\/?$/.test(location.pathname);
 }
 
 function isMissionTvPath(): boolean {
@@ -266,6 +271,10 @@ function render(): void {
     renderLab(root);
     return;
   }
+  if (isDevicesPath()) {
+    void import('./devices/devices').then((m) => m.renderDevices(root));
+    return;
+  }
   if (isMissionTvPath()) {
     // The TV page owns the whole screen and redraws itself; render it once per navigation.
     if (!root.querySelector('.mission-tv')) void import('./mission/tv').then((m) => m.renderTv(root));
@@ -276,6 +285,7 @@ function render(): void {
     return;
   }
   leaveLab();
+  if (root.querySelector('.dev-page')) void import('./devices/devices').then((m) => m.leaveDevices());
   root.replaceChildren();
   const r = app.room;
   if (!r) root.append(homeView());
@@ -319,6 +329,7 @@ function header(title: string, extra?: Node | null, game: GameId = DEFAULT_GAME,
     h('div.title', title),
     extra ?? null,
     h('a.lab-link', { href: '/lab', onclick: (e: Event) => (e.preventDefault(), navigate('/lab')) }, 'Lab'),
+    h('a.lab-link', { href: '/devices', onclick: (e: Event) => (e.preventDefault(), navigate('/devices')) }, 'Urządzenia'),
     styleSwitch(),
   );
 }
