@@ -79,3 +79,10 @@ USB-UART driver for your board: **CP2102** (Silicon Labs) or **CH340**.
 3. Install libraries *LiquidCrystal_I2C* (Marco Schwartz) and *ArduinoJson* (v7).
 4. Copy `src/main.cpp` to `esp32-lcd/esp32-lcd.ino` and `include/config.h`
    next to it, then upload (hold BOOT if needed) and open the Serial Monitor at 115200.
+
+## Troubleshooting
+
+- The panel shows `Adres LCD –` while the I2C scan lists `0x27`: the LCD was
+  not found at boot and was detected late. Fixed in 0.1.1 (the firmware rescans
+  every 5 s and after every `i2c_scan`, then re-applies the last LCD state);
+  on older firmware press EN (reset).
