@@ -9,6 +9,8 @@
 //! - `BOT_DELAY_MS` (default 2500): pause before each bot move in games with
 //!   step-by-step bots (`wire-coop`); 0 plays them at once. `civ-draft` bots
 //!   answer at once and ignore it,
+//! - `DEVICE_TOKEN`: enables the ESP32 device API (`/api/devices`, see
+//!   `docs/devices-api.md`); unset or empty = 404,
 //! - `LAB_PASSWORD`: enables the simulation lab (`/api/lab`, see
 //!   `docs/lab-api.md`); unset or empty = lab disabled (404),
 //! - `LAB_DATA_DIR` (default `/data/lab`): where lab runs are persisted,
@@ -91,6 +93,8 @@ async fn main() -> std::io::Result<()> {
         openai_api_key: std::env::var("OPENAI_API_KEY")
             .ok()
             .filter(|k| !k.is_empty()),
+        device_token: std::env::var("DEVICE_TOKEN").ok().filter(|k| !k.is_empty()),
+        device_poll_timeout: Duration::from_millis(env_or("DEVICE_POLL_TIMEOUT_MS", 25_000)),
         ..Settings::default()
     };
     let state = AppState::new(settings.clone());

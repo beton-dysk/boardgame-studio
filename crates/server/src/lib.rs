@@ -9,6 +9,7 @@
 
 pub mod cards;
 pub mod games;
+pub mod devices;
 pub mod lab;
 pub mod mission;
 pub mod protocol;
@@ -67,6 +68,10 @@ pub struct Settings {
     pub openai_api_key: Option<String>,
     /// Base URL of the OpenAI API (overridable for tests).
     pub openai_base_url: String,
+    /// `DEVICE_TOKEN`: bearer token of ESP32 devices. `None` = `/api/devices*` is 404.
+    pub device_token: Option<String>,
+    /// How long a device long-poll waits for a change before answering 204.
+    pub device_poll_timeout: Duration,
 }
 
 impl Default for Settings {
@@ -82,6 +87,8 @@ impl Default for Settings {
             mission_media_dir: None,
             openai_api_key: None,
             openai_base_url: "https://api.openai.com".into(),
+            device_token: None,
+            device_poll_timeout: Duration::from_secs(25),
         }
     }
 }
@@ -93,6 +100,7 @@ struct Inner {
     lab: Option<lab::Lab>,
     cards: CardSource,
     missions: mission::session::Sessions,
+    devices: devices::Devices,
 }
 
 /// Shared server state.
@@ -119,6 +127,7 @@ impl AppState {
             cards,
             settings,
             missions: mission::session::Sessions::default(),
+            devices: devices::Devices::default(),
             rooms: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
         }))
@@ -126,6 +135,11 @@ impl AppState {
 
     pub fn settings(&self) -> &Settings {
         &self.0.settings
+    }
+
+    /// ESP32 device registry (`/api/devices`).
+    pub fn devices(&self) -> &devices::Devices {
+        &self.0.devices
     }
 
     /// The simulation lab, if enabled.
@@ -288,6 +302,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(ws_upgrade))
         .fallback(api_not_found);
     let api = api.nest("/lab", lab::router(&state));
+    let api = api.nest("/devices", devices::router());
     let api = api.nest("/mission", mission::routes::router());
     let mut app = Router::new().nest("/api", api);
     // Mission media: always answered here (404 for missing files), so the
