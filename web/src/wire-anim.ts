@@ -193,8 +193,3 @@ export function animate(root: ParentNode, view: WireView, key = ''): void {
   playAnimations(root, diffViews(last, view, key));
   last = snapshot(view, key);
 }
-
-/** Forgets the previous view (a new room starts without animations). */
-export function resetAnimations(): void {
-  last = null;
-}

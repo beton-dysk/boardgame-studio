@@ -106,7 +106,7 @@ fn bundle_has_one_card_per_copy_and_typed_effects() {
         game["variables"]["category"]["values"]["raw"],
         json!({"label": "Cat-1", "color": "#8b5a2b", "icon": "cat-1"})
     );
-    // Dictionary text templates: the bundle section first, else the gen_deck template.
+    // Dictionary text templates: the bundle section first, else the dictionary template.
     assert_eq!(
         game["effects"]["produce"]["text"],
         "BP {options} {untradeable}"

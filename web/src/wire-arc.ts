@@ -10,8 +10,6 @@ import type { StandModel } from './wire';
 export const MAX_ARC_SPAN = 60;
 /** Angle between two neighbouring stands (degrees); fewer stands span less than the maximum. */
 export const ARC_STEP = 20;
-/** How far the outermost stands drop towards me, as a fraction of the arc height. */
-export const ARC_DROP = 0.3;
 
 export interface ArcPos {
   /** Position on the arc, 0 = leftmost as seen from my seat. */

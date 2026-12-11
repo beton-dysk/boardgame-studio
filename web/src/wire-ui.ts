@@ -4,6 +4,7 @@
 
 import { h } from './dom';
 import { cardBlocks, missionName, playersText, sortMissions } from './games';
+import { seatPicker } from './seat-pick';
 import type { CreateRoomReq } from './net';
 import type { GameInfo, MissionInfo, WireMove, WireStateMsg } from './types';
 import {
@@ -138,32 +139,7 @@ export function wireCreateForm(ctx: WireFormCtx): HTMLElement {
   for (const id of [...form.equipment]) if (!allCards.some((c) => c.id === id)) form.equipment.delete(id);
 
   const error = h('p.error');
-  const seatList = h('div.seat-pick');
-  const drawSeats = () => {
-    seatList.replaceChildren(
-      ...Array.from({ length: form.seats }, (_, i) =>
-        i === 0
-          ? h('div.seat-opt', h('span', 'Miejsce 1'), h('b', 'Ty'))
-          : h(
-              'label.seat-opt',
-              h('span', `Miejsce ${i + 1}`),
-              h(
-                'span.toggle',
-                h('input', {
-                  type: 'checkbox',
-                  checked: form.bots.has(i),
-                  onchange: (e: Event) => {
-                    if ((e.target as HTMLInputElement).checked) form.bots.add(i);
-                    else form.bots.delete(i);
-                  },
-                }),
-                ' bot',
-              ),
-            ),
-      ),
-    );
-  };
-  drawSeats();
+  const seats = seatPicker(() => form.seats, form.bots);
 
   const redraw = () => ctx.reload();
   return h(
@@ -212,7 +188,7 @@ export function wireCreateForm(ctx: WireFormCtx): HTMLElement {
           name: 'seats',
           onchange: (e: Event) => {
             form.seats = Number((e.target as HTMLSelectElement).value);
-            drawSeats();
+            seats.redraw();
           },
         },
         Array.from({ length: range.max - range.min + 1 }, (_, i) => range.min + i).map((n) =>
@@ -220,7 +196,7 @@ export function wireCreateForm(ctx: WireFormCtx): HTMLElement {
         ),
       ),
     ),
-    h('div.field', h('span', 'Kto gra (zaznacz boty)'), seatList),
+    h('div.field', h('span', 'Kto gra (zaznacz boty)'), seats.el),
     allCards.length
       ? h(
           'div.field',

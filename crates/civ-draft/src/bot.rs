@@ -362,12 +362,6 @@ fn military_projection(s: &CivDraft, p: PlayerId) -> f64 {
     total
 }
 
-/// Heuristic value of the position for player `p` with the default
-/// personality.
-pub fn evaluate(s: &CivDraft, p: PlayerId) -> f64 {
-    evaluate_with(s, p, &Personality::default())
-}
-
 /// Heuristic value of the position for player `p` under personality `w`.
 pub fn evaluate_with(s: &CivDraft, p: PlayerId, w: &Personality) -> f64 {
     let f = future(s, w);

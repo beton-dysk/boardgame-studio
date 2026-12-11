@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Mobile web client for civ-draft games (boardgame-server protocol, card-forge graphics).",
+  "description": "Mobile web client for boardgame-server: civ-draft table, wire-coop table and replay, simulation lab panel, device panel and mission TV and controller.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -12,8 +12,8 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "typescript": "~5.9.3",
-    "vite": "^7.3.8",
-    "vitest": "^4.1.12"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }

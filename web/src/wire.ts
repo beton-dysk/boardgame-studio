@@ -294,11 +294,6 @@ export function needs(tuples: Tuple[]): { targets: number; owns: number } {
   return first ? { targets: first.targets.length, owns: first.owns.length } : { targets: 0, owns: 0 };
 }
 
-/** Legal moves of one equipment card. */
-export function equipmentMoves(legal: WireMove[], id: string): WireMove[] {
-  return legal.filter((m) => 'equipment' in m && m.equipment === id);
-}
-
 /** Equipment cards with a legal move now (a card without uses left has none). */
 export function usableEquipment(legal: WireMove[]): Set<string> {
   const ids = new Set<string>();

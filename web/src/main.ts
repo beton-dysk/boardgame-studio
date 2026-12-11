@@ -14,6 +14,7 @@ import { loadCards } from './data';
 import { h } from './dom';
 import { DEFAULT_GAME, isGameId, roomGame, TABS, tabOf, wireGame, type GameTab } from './games';
 import { ApiError, createRoom, getRoom, listGames, loadToken, Session, type CreateRoomReq } from './net';
+import { seatPicker } from './seat-pick';
 import { renderTable, WIDE_QUERY, type TableCtx } from './table';
 import { resolveStyle } from './theme';
 import {
@@ -421,34 +422,8 @@ function wireCreate(nameInput: HTMLInputElement): HTMLElement {
 }
 
 function civCreate(nameInput: HTMLInputElement): HTMLElement {
-  const seatList = h('div.seat-pick');
+  const seats = seatPicker(() => form.seats, form.bots);
   const error = h('p.error');
-
-  const drawSeats = () => {
-    seatList.replaceChildren(
-      ...Array.from({ length: form.seats }, (_, i) =>
-        i === 0
-          ? h('div.seat-opt', h('span', 'Miejsce 1'), h('b', 'Ty'))
-          : h(
-              'label.seat-opt',
-              h('span', `Miejsce ${i + 1}`),
-              h(
-                'span.toggle',
-                h('input', {
-                  type: 'checkbox',
-                  checked: form.bots.has(i),
-                  onchange: (e: Event) => {
-                    if ((e.target as HTMLInputElement).checked) form.bots.add(i);
-                    else form.bots.delete(i);
-                  },
-                }),
-                ' bot',
-              ),
-            ),
-      ),
-    );
-  };
-  drawSeats();
 
   const create = h(
     'form.card-box',
@@ -475,13 +450,13 @@ function civCreate(nameInput: HTMLInputElement): HTMLElement {
         {
           onchange: (e: Event) => {
             form.seats = Number((e.target as HTMLSelectElement).value);
-            drawSeats();
+            seats.redraw();
           },
         },
         [3, 4, 5, 6, 7].map((n) => h('option', { value: String(n), selected: n === form.seats }, String(n))),
       ),
     ),
-    h('div.field', h('span', 'Kto gra (zaznacz boty)'), seatList),
+    h('div.field', h('span', 'Kto gra (zaznacz boty)'), seats.el),
     h(
       'label.field',
       h('span', 'Strona planszy cudu'),
