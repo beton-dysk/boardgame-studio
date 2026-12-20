@@ -1,6 +1,6 @@
 [package]
 name = "crew-landing"
-description = "Cooperative two-pilot landing dice game (Crew Landing): rules engine built on the engine crate"
+description = "Cooperative two-pilot landing dice game (Crew Landing): rules engine, bots and simulator, built on the engine crate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,6 @@ publish.workspace = true
 
 [dependencies]
 engine = { path = "../engine" }
+lab = { path = "../lab" }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true

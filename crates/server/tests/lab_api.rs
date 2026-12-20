@@ -276,7 +276,7 @@ async fn schemas_list_both_games() {
         .iter()
         .map(|g| g["game"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["civ-draft", "wire-coop"]);
+    assert_eq!(ids, ["civ-draft", "wire-coop", "crew-landing"]);
     assert_eq!(r.body["limits"]["max_games"], 20000);
     assert_eq!(r.body["build_id"], "test-build-1");
 }

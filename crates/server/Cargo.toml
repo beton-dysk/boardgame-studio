@@ -14,6 +14,7 @@ path = "src/main.rs"
 engine = { path = "../engine" }
 civ-draft = { path = "../civ-draft" }
 wire-coop = { path = "../wire-coop" }
+crew-landing = { path = "../crew-landing" }
 lab = { path = "../lab" }
 serde.workspace = true
 serde_json.workspace = true
