@@ -1,4 +1,5 @@
-//! The base rules as an [`engine::Game`].
+//! The rules as an [`engine::Game`]: the base game here, the advanced modules
+//! described in [`crate::modules`].
 //!
 //! # Round
 //!
@@ -11,7 +12,8 @@
 //!
 //! In the last round the engines do not move the plane: their speed is held
 //! against the brakes instead, and the landing conditions are checked at the
-//! end of the round.
+//! end of the round. With kerosene in play, the end of every round first burns
+//! the idle kerosene.
 //!
 //! # Modelling decisions
 //!
@@ -33,6 +35,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display};
 use std::sync::Arc;
 
+use crate::modules::{
+    turn_wind, Modules, Unsupported, ICE_VALUES, INTERN_TOKENS, KEROSENE_IDLE_BURN, KEROSENE_START,
+    WIND_DIAL,
+};
 use crate::scenario::{Scenario, ScenarioError, PLANE_SUPPLY};
 
 /// Seat of the pilot (blue dice).
@@ -77,11 +83,19 @@ pub enum Slot {
     Brakes(u8),
     /// Three slots for either seat.
     Concentration,
+    /// Kerosene module: one slot for either seat.
+    Kerosene,
+    /// Intern module: one per seat, played with [`Action::Intern`].
+    Intern,
+    /// Ice brake module: the pilot's slot of a column, `0..4`.
+    IceTop(u8),
+    /// Ice brake module: the shared slot of a column, `0..4`.
+    IceBottom(u8),
 }
 
 impl Slot {
     /// Every slot.
-    pub const ALL: [Slot; 14] = [
+    pub const ALL: [Slot; 24] = [
         Slot::Axis,
         Slot::Engines,
         Slot::Radio,
@@ -96,6 +110,16 @@ impl Slot {
         Slot::Brakes(1),
         Slot::Brakes(2),
         Slot::Concentration,
+        Slot::Kerosene,
+        Slot::Intern,
+        Slot::IceTop(0),
+        Slot::IceTop(1),
+        Slot::IceTop(2),
+        Slot::IceTop(3),
+        Slot::IceBottom(0),
+        Slot::IceBottom(1),
+        Slot::IceBottom(2),
+        Slot::IceBottom(3),
     ];
 }
 
@@ -106,6 +130,9 @@ pub enum Action {
     /// Places the die showing `die` as `value`; each step of difference costs
     /// one coffee token.
     Place { die: u8, value: u8, slot: Slot },
+    /// Places the die showing `die` as `value` on the intern slot, then the next
+    /// intern token on `slot`.
+    Intern { die: u8, value: u8, slot: Slot },
     /// Spends a reroll token.
     SpendReroll,
     /// Rerolls these unplaced own dice (sorted faces, may be empty).
@@ -168,6 +195,12 @@ pub enum LossCause {
     LandingGear,
     LandingFlaps,
     LandingSpeed,
+    /// The kerosene ran out.
+    FuelEmpty,
+    /// Intern tokens were left at the end.
+    InternUnfinished,
+    /// The ice brakes were not finished at the end.
+    IceBrakesUnfinished,
 }
 
 /// The result of a finished game.
@@ -201,12 +234,22 @@ pub struct Board {
     pub gear: [bool; 3],
     /// Number of deployed flaps.
     pub flaps: u8,
-    /// Number of deployed brakes.
+    /// Number of deployed brakes, or of finished ice brake columns.
     pub brakes: u8,
     pub coffee: u8,
     pub reroll_tokens: u8,
-    /// Added to the engine speed. Always 0 in the base rules.
+    /// Added to the engine speed: the value under the wind dial, 0 without it.
     pub wind: i8,
+    /// Notch of the wind dial in [`WIND_DIAL`].
+    pub wind_notch: u8,
+    /// Modules in play.
+    pub modules: Modules,
+    /// Level of the kerosene gauge, if it is in play.
+    pub kerosene: Option<i8>,
+    /// Intern tokens left, in row order (see [`Board::intern_token`]).
+    pub intern: Vec<u8>,
+    /// Features of the scenario the game ignores.
+    pub unsupported: Vec<Unsupported>,
     /// Dice placed this round, in order.
     pub placed: Vec<PlacedDie>,
     /// Seat that places next.
@@ -230,10 +273,25 @@ impl Board {
 
     /// Highest landing speed the deployed brakes can stop (0: none).
     pub fn brake_marker(&self) -> u8 {
-        match self.brakes {
+        let values: &[u8] = if self.modules.ice_brakes {
+            &ICE_VALUES
+        } else {
+            &BRAKE_VALUES
+        };
+        match usize::from(self.brakes).min(values.len()) {
             0 => 0,
-            n => BRAKE_VALUES[usize::from(n.min(3)) - 1],
+            n => values[n - 1],
         }
+    }
+
+    /// The intern token `seat` would take next.
+    pub fn intern_token(&self, seat: PlayerId) -> Option<u8> {
+        let token = if seat == PILOT {
+            self.intern.first()
+        } else {
+            self.intern.last()
+        };
+        token.copied()
     }
 
     /// Spaces the plane advances at `speed` outside the landing round.
@@ -255,7 +313,8 @@ impl Board {
             .map(|d| d.value)
     }
 
-    /// True if `seat` may put a die showing `value` on `slot` now.
+    /// True if `seat` may put a die showing `value` on `slot` now. For
+    /// [`Slot::Intern`] this is about the die only, not where the token can go.
     pub fn accepts(&self, seat: PlayerId, slot: Slot, value: u8) -> bool {
         if !(1..=6).contains(&value) {
             return false;
@@ -280,10 +339,20 @@ impl Board {
             Slot::Flaps(i) => FLAP_VALUES
                 .get(usize::from(i))
                 .is_some_and(|v| i <= self.flaps && switch(COPILOT, v)),
-            Slot::Brakes(i) => BRAKE_VALUES
-                .get(usize::from(i))
-                .is_some_and(|&v| i <= self.brakes && switch(PILOT, &[v])),
+            Slot::Brakes(i) => BRAKE_VALUES.get(usize::from(i)).is_some_and(|&v| {
+                !self.modules.ice_brakes && i <= self.brakes && switch(PILOT, &[v])
+            }),
             Slot::Concentration => used(slot) < CONCENTRATION_SLOTS,
+            Slot::Kerosene => self.modules.has_kerosene_slot() && used(slot) == 0,
+            Slot::Intern => own(slot) == 0 && self.intern_token(seat).is_some_and(|t| t != value),
+            // Only the next column is open.
+            Slot::IceTop(i) | Slot::IceBottom(i) => {
+                self.modules.ice_brakes
+                    && i == self.brakes
+                    && (seat == PILOT || slot == Slot::IceBottom(i))
+                    && used(slot) == 0
+                    && ICE_VALUES.get(usize::from(i)) == Some(&value)
+            }
         }
     }
 }
@@ -435,11 +504,17 @@ impl CrewLanding {
         });
     }
 
-    fn place(&mut self, seat: PlayerId, die: u8, value: u8, slot: Slot) {
+    /// Takes the die showing `die` from the hand, paying the coffee to play it
+    /// as `value`.
+    fn take_die(&mut self, seat: PlayerId, die: u8, value: u8) {
         let hand = &mut self.hands[seat];
         let index = hand.iter().position(|&d| d == die).expect("die in hand");
         hand.remove(index);
         self.board.coffee -= die.abs_diff(value);
+    }
+
+    /// Puts a die or an intern token on the panel and resolves its slot.
+    fn put_on(&mut self, seat: PlayerId, slot: Slot, value: u8) {
         self.board.placed.push(PlacedDie { seat, slot, value });
 
         match slot {
@@ -458,8 +533,19 @@ impl CrewLanding {
             Slot::Concentration => {
                 self.board.coffee = (self.board.coffee + 1).min(MAX_COFFEE);
             }
+            Slot::Kerosene => self.burn(value),
+            Slot::Intern => {}
+            Slot::IceTop(i) | Slot::IceBottom(i) => {
+                let filled = |s: Slot| self.board.placed.iter().any(|d| d.slot == s);
+                if filled(Slot::IceTop(i)) && filled(Slot::IceBottom(i)) {
+                    self.board.brakes = i + 1;
+                }
+            }
         }
+    }
 
+    /// Hands the turn on after `seat` played, ending the round after the last die.
+    fn pass_turn(&mut self, seat: PlayerId) {
         if self.board.phase == Phase::Over {
             return;
         }
@@ -468,6 +554,17 @@ impl CrewLanding {
             self.board.turn = partner;
         } else if self.hands[seat].is_empty() {
             self.end_round();
+        }
+    }
+
+    /// Lowers the kerosene gauge; below 0 the game is lost.
+    fn burn(&mut self, amount: u8) {
+        let Some(level) = self.board.kerosene.as_mut() else {
+            return;
+        };
+        *level = level.saturating_sub_unsigned(amount);
+        if *level < 0 {
+            self.lose(LossCause::FuelEmpty, "out of kerosene");
         }
     }
 
@@ -490,7 +587,11 @@ impl CrewLanding {
                 "axis {} (pilot {pilot}, copilot {copilot})",
                 self.board.axis
             );
-            self.lose(LossCause::Spin, detail);
+            return self.lose(LossCause::Spin, detail);
+        }
+        if self.board.modules.wind {
+            self.board.wind_notch = turn_wind(self.board.wind_notch, self.board.axis);
+            self.board.wind = WIND_DIAL[usize::from(self.board.wind_notch)];
         }
     }
 
@@ -499,6 +600,12 @@ impl CrewLanding {
             return;
         };
         let speed = (pilot + copilot) as i8 + self.board.wind;
+        if self.board.modules.leak {
+            self.burn(pilot.abs_diff(copilot) + 1);
+            if self.board.phase == Phase::Over {
+                return;
+            }
+        }
         if self.is_landing_round() {
             self.board.landing = Some(Landing {
                 speed,
@@ -529,6 +636,13 @@ impl CrewLanding {
     }
 
     fn end_round(&mut self) {
+        let fuelled = self.board.placed.iter().any(|d| d.slot == Slot::Kerosene);
+        if self.board.modules.has_kerosene_slot() && !fuelled {
+            self.burn(KEROSENE_IDLE_BURN);
+            if self.board.phase == Phase::Over {
+                return;
+            }
+        }
         let filled = |slot| self.pair(slot).is_some();
         if !filled(Slot::Axis) || !filled(Slot::Engines) {
             return self.lose(
@@ -571,6 +685,16 @@ impl CrewLanding {
             ),
             (board.axis == 0, LossCause::LandingAxis, "axis not level"),
             (
+                board.intern.is_empty(),
+                LossCause::InternUnfinished,
+                "intern tokens left",
+            ),
+            (
+                !board.modules.ice_brakes || usize::from(board.brakes) == ICE_VALUES.len(),
+                LossCause::IceBrakesUnfinished,
+                "ice brakes not finished",
+            ),
+            (
                 board.landing.is_some_and(|l| l.speed_ok()),
                 LossCause::LandingSpeed,
                 "too fast for the brakes",
@@ -606,6 +730,14 @@ impl Game for CrewLanding {
             return Err(CrewError::Unsupported("take-off scenarios"));
         }
         let planes = config.approach.spaces.iter().rev().map(|s| s.planes);
+        let modules = config.modules();
+        let mut rng = Rng::seed_from_u64(seed);
+        let mut intern = Vec::new();
+        if modules.intern {
+            intern = INTERN_TOKENS.to_vec();
+            rng.shuffle(&mut intern);
+        }
+        let wind = if modules.wind { WIND_DIAL[0] } else { 0 };
         let mut game = CrewLanding {
             board: Board {
                 round: 0,
@@ -617,7 +749,12 @@ impl Game for CrewLanding {
                 brakes: 0,
                 coffee: 0,
                 reroll_tokens: 0,
-                wind: 0,
+                wind,
+                wind_notch: 0,
+                modules,
+                kerosene: modules.has_gauge().then_some(KEROSENE_START),
+                intern,
+                unsupported: config.unsupported(),
                 placed: Vec::new(),
                 turn: PILOT,
                 phase: Phase::Place,
@@ -626,7 +763,7 @@ impl Game for CrewLanding {
             },
             scenario: Arc::new(config.clone()),
             hands: Default::default(),
-            rng: Rng::seed_from_u64(seed),
+            rng,
         };
         game.start_round();
         Ok(game)
@@ -666,8 +803,21 @@ impl Game for CrewLanding {
                     continue;
                 }
                 for slot in Slot::ALL {
-                    if self.board.accepts(player, slot, value) {
+                    if slot != Slot::Intern && self.board.accepts(player, slot, value) {
                         actions.push(Action::Place { die, value, slot });
+                    }
+                }
+                if !self.board.accepts(player, Slot::Intern, value) {
+                    continue;
+                }
+                let Some(token) = self.board.intern_token(player) else {
+                    continue;
+                };
+                for slot in Slot::ALL {
+                    if !matches!(slot, Slot::Intern | Slot::Concentration)
+                        && self.board.accepts(player, slot, token)
+                    {
+                        actions.push(Action::Intern { die, value, slot });
                     }
                 }
             }
@@ -690,7 +840,24 @@ impl Game for CrewLanding {
         }
         for (seat, action) in joint {
             match action {
-                Action::Place { die, value, slot } => self.place(*seat, *die, *value, *slot),
+                Action::Place { die, value, slot } => {
+                    self.take_die(*seat, *die, *value);
+                    self.put_on(*seat, *slot, *value);
+                    self.pass_turn(*seat);
+                }
+                Action::Intern { die, value, slot } => {
+                    let token = self.board.intern_token(*seat).expect("intern token");
+                    self.take_die(*seat, *die, *value);
+                    self.put_on(*seat, Slot::Intern, *value);
+                    let end = if *seat == PILOT {
+                        0
+                    } else {
+                        self.board.intern.len() - 1
+                    };
+                    self.board.intern.remove(end);
+                    self.put_on(*seat, *slot, token);
+                    self.pass_turn(*seat);
+                }
                 Action::SpendReroll => {
                     self.board.reroll_tokens -= 1;
                     self.board.phase = Phase::Reroll;
