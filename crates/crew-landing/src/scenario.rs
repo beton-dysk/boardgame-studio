@@ -27,7 +27,8 @@ pub const MAX_PER_SPACE: u8 = 3;
 /// Plane tokens in the game: on the track and in the reserve together.
 pub const PLANE_SUPPLY: u8 = 12;
 
-/// Advanced modules a scenario may ask for (stored, not played yet).
+/// Advanced modules a scenario may ask for, see [`crate::modules`]. `Realtime`
+/// is not part of the card-forge list; the others not played are the skills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackModule {
@@ -38,6 +39,7 @@ pub enum TrackModule {
     Fuel,
     Leak,
     Wind,
+    Realtime,
 }
 
 /// One space of the approach track.
