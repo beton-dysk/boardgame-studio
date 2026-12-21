@@ -1170,6 +1170,24 @@ async fn compare_runs(
     Ok(Json(out))
 }
 
+#[derive(Deserialize)]
+struct InspectBody {
+    link: String,
+    track: Option<String>,
+}
+
+/// Reads a track generator link for the Lądowanie panel.
+async fn inspect_landing_link(
+    State(state): State<AppState>,
+    body: Result<Json<InspectBody>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, LabError> {
+    lab_of(&state)?;
+    let Json(b) = body.map_err(|e| LabError::bad(e.body_text()))?;
+    let track = b.track.as_deref().filter(|t| !t.is_empty());
+    let out = crew_landing::lab::inspect_link(&b.link, track).map_err(LabError::bad)?;
+    Ok(Json(serde_json::to_value(out).map_err(|e| LabError::internal(e.to_string()))?))
+}
+
 /// Routes under `/api/lab`. Without a configured lab every path is 404.
 pub fn router(state: &AppState) -> Router<AppState> {
     if state.lab().is_none() {
@@ -1183,6 +1201,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/runs/{id}/games", get(run_games))
         .route("/runs/{id}/games/{seed}/log", get(game_log))
         .route("/compare", get(compare_runs))
+        .route("/crew-landing/inspect", post(inspect_landing_link))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/login", post(login))

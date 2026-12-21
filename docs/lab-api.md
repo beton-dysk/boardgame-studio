@@ -193,6 +193,16 @@ Replays the single game with this `seed` (as listed in `games`) **with a trace**
 
 `build_id` is the build now running on the server, `run_build_id` the one that played the run. When they differ, `warning` explains that the replay can differ from the stored record; it is also set when the replay differs although the builds match. `matches_stored` says whether the replayed record (without trace and frames) equals the stored one. At most two replays run at the same time.
 
+### `POST /api/lab/crew-landing/inspect`
+
+Reads a track generator link for the Lądowanie panel. Body: `{"link": "https://…#…", "track": "<code>"?}`. `track` is optional; with several approach tracks and no `track` the answer lists the codes and leaves `track` null. `400` for an unreadable link.
+
+```json
+{"tracks": ["A1"], "track": "A1", "airport": 7, "rounds": 7, "unsupported": [], "error": null}
+```
+
+`unsupported` lists features of the chosen track the engine ignores; `error` says why the track cannot be played (e.g. take-off scenarios).
+
 #### Replay frames (`record.frames`, wire-coop)
 
 What a viewer needs to draw the table step by step. It is an **omniscient spectator view**: every wire of every stand is listed and events are unredacted. Games without frames (`civ-draft`) omit the field, and run files never store it. Frames are deterministic like the rest of the replay.

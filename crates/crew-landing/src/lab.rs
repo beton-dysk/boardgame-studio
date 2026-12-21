@@ -80,6 +80,65 @@ pub fn scenario_from_options(options: &serde_json::Value) -> Result<Scenario, St
     builtin(name).ok_or_else(|| format!("unknown scenario {name}"))
 }
 
+/// Rounds with a "position after round" metric (`pos1` ... `pos8`).
+pub const POSITION_ROUNDS: usize = 8;
+
+/// What the panel shows about a pasted generator link before a run.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LinkInspection {
+    /// Codes of the approach tracks of the link.
+    pub tracks: Vec<String>,
+    /// The track chosen (the only one, or the requested code).
+    pub track: Option<String>,
+    /// Position of the airport (0 = airport, start = airport spaces).
+    pub airport: Option<usize>,
+    pub rounds: Option<usize>,
+    /// Features the engine ignores (plain English ids).
+    pub unsupported: Vec<String>,
+    /// Why the chosen track cannot be played, if so.
+    pub error: Option<String>,
+}
+
+/// Reads a generator link for the panel: its tracks, the unsupported
+/// features of the chosen one and whether it can be played.
+pub fn inspect_link(link: &str, track: Option<&str>) -> Result<LinkInspection, String> {
+    let tracks = crate::link::parse_link(link).map_err(|e| e.to_string())?;
+    let codes: Vec<String> = tracks.approach.iter().map(|t| t.code.clone()).collect();
+    let mut out = LinkInspection {
+        track: match (track, codes.as_slice()) {
+            (Some(code), _) => Some(code.to_string()),
+            (None, [only]) => Some(only.clone()),
+            _ => None,
+        },
+        tracks: codes,
+        airport: None,
+        rounds: None,
+        unsupported: Vec::new(),
+        error: None,
+    };
+    if out.track.is_none() {
+        return Ok(out);
+    }
+    match scenario_from_link(link, track).and_then(|s| {
+        let game = CrewLanding::new_game(&s, SEATS, 0).map_err(|e| {
+            crate::scenario::ScenarioError(e.to_string())
+        })?;
+        out.airport = Some(s.airport());
+        out.rounds = Some(s.rounds());
+        out.unsupported = game
+            .board()
+            .unsupported
+            .iter()
+            .map(|u| u.to_string().replace("unsupported module: ", ""))
+            .collect();
+        Ok(())
+    }) {
+        Ok(()) => {}
+        Err(e) => out.error = Some(e.to_string()),
+    }
+    Ok(out)
+}
+
 fn metric(id: &str, label: &str, unit: &str) -> MetricDef {
     MetricDef {
         id: id.into(),
@@ -137,6 +196,13 @@ impl GameLab for CrewLandingLab {
             metric("coffee", "Wydana kawa", "szt."),
             metric("rerolls", "Wydane przerzuty", "szt."),
         ];
+        for k in 1..=POSITION_ROUNDS {
+            metrics.push(metric(
+                &format!("pos{k}"),
+                &format!("Pozycja po rundzie {k}"),
+                "pól",
+            ));
+        }
         metrics.extend(SPENT.iter().map(|(id, label)| metric(id, label, "szt.")));
         Schema {
             game: GAME_ID.into(),
@@ -255,6 +321,16 @@ impl GameLab for CrewLandingLab {
                     ("coffee".to_string(), f64::from(played.coffee_spent)),
                     ("rerolls".to_string(), f64::from(played.rerolls_spent)),
                 ]);
+                for k in 1..=POSITION_ROUNDS {
+                    // After the game ended the last position stays.
+                    let at = played
+                        .positions
+                        .get(k)
+                        .or(played.positions.last())
+                        .copied()
+                        .unwrap_or(0);
+                    values.insert(format!("pos{k}"), at as f64);
+                }
                 for (slot, _) in SPENT {
                     let n = played.dice[seat].get(slot).copied().unwrap_or(0);
                     values.insert(slot.to_string(), f64::from(n));
