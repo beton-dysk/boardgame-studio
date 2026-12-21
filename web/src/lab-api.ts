@@ -107,6 +107,11 @@ export function parseLabJson(text: string): unknown {
   return JSON.parse(text.replace(/("seed"\s*:\s*)(\d{16,})/g, '$1"$2"'));
 }
 
+export interface LandingInspection {
+  tracks: string[]; track: string | null; airport: number | null; rounds: number | null;
+  unsupported: string[]; error: string | null;
+}
+
 export class LabError extends Error {
   constructor(public status: number, public code: string, message: string) {
     super(message);
@@ -148,6 +153,7 @@ export const labApi = {
     return call<GamesList>('GET', `/runs/${encodeURIComponent(id)}/games?${p}`);
   },
   log: (id: string, seed: string) => call<GameLog>('GET', `/runs/${encodeURIComponent(id)}/games/${encodeURIComponent(seed)}/log`),
+  inspectLanding: (link: string, track?: string) => call<LandingInspection>('POST', '/crew-landing/inspect', { link, track }),
   compare: (a: string, b: string) => call<CompareResponse>('GET', `/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
   cancel: (id: string) => call<RunInfo>('POST', `/runs/${encodeURIComponent(id)}/cancel`),
 };
