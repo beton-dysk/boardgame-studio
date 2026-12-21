@@ -44,3 +44,16 @@
 .lab-replay-log { position: relative; flex: none; max-height: 12rem; overflow-y: auto; margin: 0; padding-left: 2.5rem; }
 .lab-replay-log li { cursor: pointer; padding: 0.15rem 0.4rem; }
 .lab-replay-log li.current { background: rgba(79, 124, 172, 0.3); font-weight: 600; }
+
+/* Lądowanie panel */
+.landing-bars { display: grid; gap: 0.3rem; }
+.landing-bar-row { display: grid; grid-template-columns: minmax(10rem, 20rem) 1fr 6rem; gap: 0.5rem; align-items: center; font-size: 0.9rem; }
+.landing-bar { background: rgba(127, 127, 127, 0.15); border-radius: 3px; height: 0.9rem; }
+.landing-bar i { display: block; height: 100%; background: #c0563b; border-radius: 3px; }
+.landing-bar-val { text-align: right; opacity: 0.8; }
+.landing-replay { margin: 0.5rem 0; }
+.landing-replay summary { cursor: pointer; font-weight: 600; }
+.landing-round h4 { margin: 0.5rem 0 0.2rem; }
+.landing-round ol { margin: 0; padding-left: 1.4rem; font-size: 0.88rem; }
+.landing-unsupported { font-weight: 600; }
+@media (max-width: 700px) { .landing-bar-row { grid-template-columns: 1fr; } .landing-bar-val { text-align: left; } }

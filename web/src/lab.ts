@@ -6,6 +6,7 @@ import { labApi, LabError, type CompareResponse, type GameLog, type GamesList, t
 import { compareView, gamesView, historyView } from './lab-history';
 import { loadLog } from './lab-log';
 import { buildReplay, loadReplayInfo, parseReplay, replayScreen, type Frames, type Replay } from './wire-replay';
+import { isLandingGame, landingPanel, leaveLanding } from './lab-landing';
 import { histChart, lossShares, meanChart, num, pct, rateChart } from './lab-charts';
 
 // ---- Pure logic ----
@@ -348,6 +349,19 @@ function optionInput(o: OptionField, game: LabGame): HTMLElement {
   return h('label.lab-field', h('span', o.label), input, o.description ? h('small', o.description) : null);
 }
 
+function gameSelect(): HTMLElement {
+  const g = st.games!;
+  const s = st.scenario!;
+  return h('label.lab-field', h('span', 'Gra'), h('select', {
+    id: 'lab-game',
+    onchange: (e: Event) => {
+      const next = g.games.find((x) => x.game === (e.target as HTMLSelectElement).value);
+      if (next) selectGame(next);
+      st.redraw();
+    },
+  }, g.games.map((x) => h('option', { value: x.game, selected: x.game === s.game }, x.game))));
+}
+
 function builderView(): HTMLElement {
   const g = st.games!;
   const s = st.scenario!;
@@ -361,13 +375,7 @@ function builderView(): HTMLElement {
   return h(
     'section.card-box.lab-builder',
     h('h2', 'Scenariusz'),
-    h('label.lab-field', h('span', 'Gra'), h('select', {
-      onchange: (e: Event) => {
-        const next = g.games.find((x) => x.game === (e.target as HTMLSelectElement).value);
-        if (next) selectGame(next);
-        st.redraw();
-      },
-    }, g.games.map((x) => h('option', { value: x.game, selected: x.game === s.game }, x.game)))),
+    gameSelect(),
     h('label.lab-field', h('span', 'Gracze'), h('input', {
       type: 'number', min: game.players.min, max: game.players.max, value: String(s.players),
       onchange: (e: Event) => {
@@ -482,6 +490,11 @@ function view(): HTMLElement {
   else if (!st.games || !st.scenario) body = h('p', 'Ładowanie…');
   else {
     const game = currentGame();
+    if (isLandingGame(game)) {
+      body = h('div', landingPanel({ gameSelect: gameSelect(), limits: st.games.limits, redraw: st.redraw }),
+        replayLoadView(), historyView(st.runs, st.run, { onOpen: openRun, onDelete: (r) => void removeRun(r), onCompare: (a, b) => void runCompare(a, b) }));
+      return h('div.page.lab-page', head, h('main.lab', body));
+    }
     body = h('div.lab-grid', builderView(), st.run ? progressView(st.run) : null, st.run ? dashboard(st.run, game) : null,
       st.compare ? compareView(st.compare) : null,
       st.logEl ?? (st.list ? gamesView(st.list, st.query, {
@@ -508,4 +521,5 @@ export function renderLab(root: HTMLElement): void {
 
 export function leaveLab(): void {
   window.clearTimeout(st.timer);
+  leaveLanding();
 }
