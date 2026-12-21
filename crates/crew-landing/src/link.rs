@@ -11,8 +11,12 @@
 //!
 //! - a link with several approach tracks needs the code of one of them,
 //! - the altitude track is the one with the same code as the approach, else
-//!   [`default_altitude`]: seven spaces with reroll tokens on the first (6000
-//!   feet) and the fifth (2000 feet).
+//!   [`default_altitude`] (a link with exactly one altitude track uses it even
+//!   when its code differs): seven spaces with reroll tokens on the first (6000
+//!   feet) and the fifth (2000 feet),
+//! - the generator stores altitude spaces ground-first (index `i` is
+//!   `i * 1000` ft, index 0 is the landing round); the import reverses them
+//!   so that [`Scenario`] altitude spaces are round-first.
 
 use crate::scenario::{
     AltitudeSpace, AltitudeTrack, ApproachSpace, ApproachTrack, Scenario, ScenarioError,
@@ -89,6 +93,10 @@ pub fn scenario_from_link(input: &str, track: Option<&str>) -> Result<Scenario, 
         .altitude
         .iter()
         .find(|t| t.code == approach.code)
+        .or(match tracks.altitude.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        })
         .cloned()
         .unwrap_or_else(|| default_altitude(&approach.code));
     let scenario = Scenario {
@@ -263,7 +271,10 @@ fn altitude_track(node: &Node) -> Result<AltitudeTrack, ScenarioError> {
                 bad_visibility: flags.contains(&"bad-vis"),
             })
         })
-        .collect::<Result<_, ScenarioError>>()?;
+        .collect::<Result<Vec<AltitudeSpace>, ScenarioError>>()?;
+    let mut spaces = spaces;
+    // Ground-first in the generator, round-first in a scenario.
+    spaces.reverse();
     Ok(AltitudeTrack {
         code: required(node, "c")?.text("c")?.into(),
         take_off: flag(node, "takeOff"),
@@ -433,7 +444,8 @@ mod tests {
         assert_eq!(s.approach.spaces[4].turns, [true, true, true, false, false]);
         assert_eq!(s.approach.spaces[0].turns, [true; 5]);
         let rerolls: Vec<bool> = s.altitude.spaces.iter().map(|sp| sp.reroll).collect();
-        assert_eq!(rerolls, [true, false, false, true, false, false, false]);
+        // Generator (ground-first) rerolls at 0 and 3 become rounds 6 and 3.
+        assert_eq!(rerolls, [false, false, false, true, false, false, true]);
         assert_eq!(s.rounds(), 7);
     }
 

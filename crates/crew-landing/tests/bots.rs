@@ -8,7 +8,9 @@ use engine::Game;
 use lab::GameLab;
 use serde_json::json;
 
-const POZ_LINK: &str = "https://skyteam.fly.dev/#(app:((n:Pozna%C5%84-%C5%81awica,c:POZ,s:((),(pc:1),(pc:1,trn:(f,t,t,t,f)),(pc:2,td:1),(pc:1,trn:(t,t,t,f,f)),(td:1),()),clr:auto)),alt:((c:POZ,s:((fg:(reroll)),(),(),(fg:(reroll)),(),(),()))),v:1)";
+// Altitude spaces are ground-first in a link: reroll rounds 0 and 3 (round-first)
+// are generator indices 6 and 3.
+const POZ_LINK: &str = "https://skyteam.fly.dev/#(app:((n:Pozna%C5%84-%C5%81awica,c:POZ,s:((),(pc:1),(pc:1,trn:(f,t,t,t,f)),(pc:2,td:1),(pc:1,trn:(t,t,t,f,f)),(td:1),()),clr:auto)),alt:((c:POZ,s:((),(),(),(fg:(reroll)),(),(),(fg:(reroll))))),v:1)";
 
 fn win_rate(name: &str, kind: BotKind, games: u64) -> f64 {
     let scenario = builtin(name).unwrap();

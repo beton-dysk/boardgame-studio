@@ -237,10 +237,14 @@ impl Scenario {
         &self.approach.spaces[self.airport() - position]
     }
 
-    /// Who places the first die of round `round` (0-based altitude index).
+    /// Who places the first die of round `round` (0 is the first round).
+    /// The generator's rule works on its ground-first index
+    /// `g = rounds - 1 - round`: copilot iff `g % 2 == (copilot_lands ? 0 : 1)`.
     pub fn first_player(&self, round: usize) -> PlayerId {
+        let rounds = self.altitude.spaces.len();
+        let g = rounds.saturating_sub(1).saturating_sub(round);
         let copilot_parity = usize::from(!self.altitude.copilot_lands);
-        if round % 2 == copilot_parity {
+        if g % 2 == copilot_parity {
             COPILOT
         } else {
             PILOT
