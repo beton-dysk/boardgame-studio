@@ -12,6 +12,7 @@
 //! never looked at.
 
 use crate::game::{Board, Outcome, PlacedDie, Slot, COPILOT, DICE_PER_SEAT, PILOT, SEATS};
+use crate::modules::ICE_VALUES;
 use crate::scenario::Scenario;
 
 /// What the evaluating side knows of a hand.
@@ -355,10 +356,16 @@ fn landing_value(
     };
     let pilot_radio = radios(PILOT);
     let copilot_radio = radios(COPILOT);
+    // Ice brakes: every open column still needs two dice of its exact value.
+    let ice = if board.modules.ice_brakes {
+        ice_columns_open(board)
+    } else {
+        0
+    };
     if gear.len() > free[PILOT]
         || usize::from(flaps) > free[COPILOT]
         || planes > pilot_radio + copilot_radio
-        || planes + gear.len() + usize::from(flaps) > free[PILOT] + free[COPILOT]
+        || planes + gear.len() + usize::from(flaps) + 2 * ice > free[PILOT] + free[COPILOT]
     {
         return 0.0;
     }
@@ -390,6 +397,25 @@ fn landing_value(
             chance *= can_show(hands[COPILOT], coffee, wanted);
         }
     }
+    for column in board.brakes..4 {
+        if !board.modules.ice_brakes {
+            break;
+        }
+        let value = ICE_VALUES[usize::from(column)];
+        let wanted: Values = 1 << (value - 1);
+        let top = can_show(hands[PILOT], coffee, wanted);
+        let bottom =
+            can_show(hands[PILOT], coffee, wanted).max(can_show(hands[COPILOT], coffee, wanted));
+        // A column half filled by the dice already placed is worth more.
+        let started = placed
+            .iter()
+            .any(|d| matches!(d.slot, Slot::IceTop(i) | Slot::IceBottom(i) if i == column));
+        chance *= if started {
+            top.max(bottom)
+        } else {
+            top * bottom
+        };
+    }
     if chance == 0.0 {
         return 0.0;
     }
@@ -419,9 +445,15 @@ fn landing_value(
             &[0.0],
         )[0]
     };
-    let mut speed = slow_enough(board.brake_marker());
+    // Unfinished ice columns are finished before the engines, so the marker
+    // that counts is the last one.
+    let mut speed = slow_enough(if ice > 0 {
+        ICE_VALUES[ICE_VALUES.len() - 1]
+    } else {
+        board.brake_marker()
+    });
     // The pilot may still deploy the next brake first.
-    if board.brakes < 3 && free[PILOT] > gear.len() {
+    if !board.modules.ice_brakes && board.brakes < 3 && free[PILOT] > gear.len() {
         let mut next = board.clone();
         next.brakes += 1;
         next.placed.clear();
@@ -432,9 +464,84 @@ fn landing_value(
     chance * speed
 }
 
+/// Ice brake columns that are not finished yet.
+fn ice_columns_open(board: &Board) -> usize {
+    usize::from(4u8.saturating_sub(board.brakes))
+}
+
+/// Kerosene burnt per round by a crew that watches the gauge: the die put on
+/// the kerosene slot is a low one.
+const FUEL_BURN: f64 = 2.0;
+/// The same with the leak, where the engine dice decide the burn.
+const LEAK_BURN: f64 = 2.4;
+/// What a round without a die on the kerosene slot is assumed to burn while it
+/// is still open (the idle burn is 6).
+const FUEL_PENDING: f64 = 4.0;
+
+/// How much the advanced modules cut the chance of the plain approach: the
+/// kerosene that is left against the rounds to come, the intern tokens against
+/// the dice that can place them, the ice columns against the rounds left.
+fn module_factor(scenario: &Scenario, board: &Board) -> f64 {
+    let m = &board.modules;
+    if !(m.has_gauge() || m.intern || m.ice_brakes) {
+        return 1.0;
+    }
+    let rounds = scenario.rounds();
+    // Rounds not yet started, the one in progress excluded.
+    let between = board.placed.is_empty();
+    let after = rounds.saturating_sub(board.round + 1) as f64;
+    let mut factor = 1.0;
+    if let Some(level) = board.kerosene {
+        let fuelled = board.placed.iter().any(|d| d.slot == Slot::Kerosene);
+        let engines = board.die_on(PILOT, Slot::Engines).is_some()
+            && board.die_on(COPILOT, Slot::Engines).is_some();
+        let (per_round, this_round) = if m.leak {
+            (LEAK_BURN, if engines { 0.0 } else { LEAK_BURN })
+        } else if fuelled {
+            (FUEL_BURN, 0.0)
+        } else if between {
+            (FUEL_BURN, FUEL_BURN)
+        } else {
+            (FUEL_BURN, FUEL_PENDING)
+        };
+        let slack = f64::from(level) - per_round * after - this_round;
+        factor *= ((slack + 4.0) / 8.0).clamp(0.0, 1.0);
+    }
+    if m.intern {
+        let tokens = board.intern.len() as f64;
+        // Two tokens a round at most, one per seat.
+        let rounds_left = rounds.saturating_sub(board.round) as f64;
+        let slack = 2.0 * rounds_left - tokens;
+        factor *= (0.6 + 0.2 * slack).clamp(0.0, 1.0);
+    }
+    if m.ice_brakes {
+        // The ice columns are finished left to right with dice of an exact
+        // value: about one per round at best.
+        let open = ice_columns_open(board) as f64;
+        let half = f64::from(u8::from(
+            board
+                .placed
+                .iter()
+                .any(|d| matches!(d.slot, Slot::IceTop(_) | Slot::IceBottom(_))),
+        ));
+        let rounds_left = rounds.saturating_sub(board.round) as f64;
+        let open = (open - 0.5 * half).max(0.0);
+        factor *= (rounds_left / (1.7 * open + 0.01)).clamp(0.0, 1.0) * (1.0 - 0.04 * open);
+    }
+    factor
+}
+
 /// Estimated chance of winning from `board`. Between rounds (no die placed)
 /// the hands are ignored.
 pub fn evaluate(scenario: &Scenario, board: &Board, hands: [Hand; SEATS], w: &Weights) -> f64 {
+    let base = evaluate_plain(scenario, board, hands, w);
+    if base == 0.0 || board.outcome.is_some() {
+        return base;
+    }
+    base * module_factor(scenario, board)
+}
+
+fn evaluate_plain(scenario: &Scenario, board: &Board, hands: [Hand; SEATS], w: &Weights) -> f64 {
     match &board.outcome {
         Some(Outcome::Win) => return 1.0,
         Some(_) => return 0.0,
