@@ -1,6 +1,6 @@
 # Lab API
 
-The simulation lab runs batches of bot games (`crates/lab`, adapters `civ-draft` and `wire-coop`) in the background and serves the results as JSON under `/api/lab`. It is the contract for the lab web client. The game server (`docs/protocol.md`) is unaffected.
+The simulation lab runs batches of bot games (`crates/lab`, adapters `civ-draft`, `wire-coop` and `crew-landing`) in the background and serves the results as JSON under `/api/lab`. It is the contract for the lab web client. The game server (`docs/protocol.md`) is unaffected.
 
 - **Disabled by default.** Without `LAB_PASSWORD` every `/api/lab/*` path answers `404`.
 - **Password gate.** Every route except `login` and `logout` needs the password or a session cookie (see [Authentication](#authentication)).
@@ -289,3 +289,16 @@ The lab task deliberately does not touch `docker-compose.yml`, the workflows or 
 3. **Memory:** raise `mem_limit` from `128m` to `512m` (the simulation threads and the largest run file read for a games list or a compare); optionally set `LAB_THREADS` (the QNAP TS-464 has 4 cores, the default of 3 leaves one for the game rooms).
 4. **Build id:** pass the commit to the image build so runs record the build that played them, in `deploy.yml` and `preview.yml` (`docker/build-push-action`): `build-args: BUILD_ID=${{ github.sha }}` (the `Dockerfile` already has `ARG BUILD_ID`). Without it the build id is `dev-<version>` and the log endpoint cannot warn about a changed build.
 5. **Proxy:** the lab uses plain `/api/lab` paths on the existing router; no new Traefik labels are needed. Replays and compares can take a few seconds; keep the proxy timeouts at their defaults or higher.
+
+## Crew Landing
+
+Game id `crew-landing` (UI name "Lądowanie"), always **2 players** (seat 0 pilot, seat 1 copilot) on one cooperative table. The adapter is `crates/crew-landing/src/lab.rs`; it plays the same bots as the `landing-sim` binary (`crates/crew-landing/src/bin/landing-sim.rs`), whose text report adds the loss round histogram and the approach positions per round.
+
+- **Profiles** (one per seat; they may differ): `zaloga` (the honest crew bot: own dice and the public board, moves tried on sampled partner hands), `wyrocznia` (the oracle: sees both hands, an upper bound of how winnable a scenario is) and `losowy` (a random legal move).
+- **Option `scenario`** (`enum`, default `training`): `training`, `poz` (the Poznań-Ławica sample track) or `baseline` (planes only, no modules).
+- **Option `effort`** (`enum`, default `fast`): `fast`, `normal` or `deep`, how hard the bots think. On the NAS (4 cores) 1000 games take about 31 s (`fast`) or 84 s (`normal`) with two `zaloga` seats, and 17 s or 40 s with `wyrocznia`; `deep` is several times slower than `normal`. A run is bounded by this thinking (`losowy` is instant), so use `fast` for quick looks and `normal` or `deep` for numbers to rely on; `fast` bots win less often than `normal` ones.
+- **Hidden options** (not in the schema, API only, first one present wins): `custom` (a full scenario object in the card-forge track format, see `crates/crew-landing/src/scenario.rs`), `link` (a link of the community track generator `https://skyteam.fly.dev/#...`, optionally with `track`, the code of the approach track when the link holds several; the altitude track is the one with the same code, else the default seven spaces with a reroll token on the first and the fifth round) and `scenario`. A bad scenario or link gives failed game records with the error text.
+- **Metrics** (per seat, all "lower is better"): `round` (the round the game ended in, from 1), `position` (space of the plane at the end, 0 = closest to the airport), `coffee`, `rerolls`, and the dice this seat put on `radio`, `gear`, `flaps`, `brakes`, `concentration`, `axis` and `engines`.
+- **Outcome** (`outcome` of a game record): `won` or the loss cause (`spin`, `collision`, `overshoot`, `turn`, `ground`, `missing_mandatory`, `landing_axis`, `landing_planes`, `landing_gear`, `landing_flaps`, `landing_speed`, see `LossCause` in `crates/crew-landing/src/game.rs`). `scores` is 1 for both seats on a win, else 0.
+- **Trace** (`record.trace.steps[i]`): `seats`, `actions` (the serialized `Action` of `crates/crew-landing/src/game.rs`: `place`, `spend_reroll`, `reroll`) and a Polish `text`. There are no replay `frames`.
+- Modules and take-off tracks are accepted by the scenario format but not played yet; a take-off scenario gives failed records.

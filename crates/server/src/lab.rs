@@ -219,6 +219,7 @@ fn registry() -> Vec<Box<dyn GameLab>> {
     vec![
         Box::new(civ_draft::CivDraftLab),
         Box::new(wire_coop::WireCoopLab),
+        Box::new(crew_landing::CrewLandingLab),
     ]
 }
 
